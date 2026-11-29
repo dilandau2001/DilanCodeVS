@@ -69,6 +69,19 @@ namespace ClaudeCodeVS
             }).Where(f => f.added + f.removed > 0).ToList();
         }
 
+        /// <summary>Primera línea (base 0) de cada bloque pendiente de todos los ficheros.</summary>
+        public IEnumerable<(string path, int line)> Positions()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var result = new List<(string, int)>();
+            foreach (var path in _set.Files)
+            {
+                ThreadHelper.ThrowIfNotOnUIThread();
+                result.AddRange(_set.Hunks(path, Current(path)).Select(h => (path, h.NewStart)));
+            }
+            return result;
+        }
+
         public void Clear()
         {
             ThreadHelper.ThrowIfNotOnUIThread();

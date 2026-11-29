@@ -40,6 +40,7 @@ namespace ClaudeCodeVS
         private readonly Func<string, bool> _confirmTrust;
         private readonly Dictionary<string, PendingPermission> _permissions = new Dictionary<string, PendingPermission>();
         private ClaudeSession _session;
+        private readonly ShellMirror _shell = new ShellMirror();
 
         public Conversation(ClaudeCodePackage package, Action<string, object> post, Func<string, bool> confirmTrust)
         {
@@ -190,7 +191,12 @@ namespace ClaudeCodeVS
             session.PermissionHandler = AskPermissionAsync;
             // Antes de cada edición se guarda el texto para poder revisarla en el editor.
             session.BeforeEdit = path => _package.JoinableTaskFactory.RunAsync(async () =>
-                await ChangeReview.Instance.CaptureAsync(Path.Combine(WorkingDirectory ?? folder, path))).Task;
+            {
+                var file = Path.Combine(WorkingDirectory ?? folder, path);
+                await ChangeReview.Instance.CaptureAsync(file);
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                _package.Host.CheckOut(file);
+            }).Task;
             session.MessageReceived += message =>
             {
                 if (_session != session) return;
@@ -205,6 +211,7 @@ namespace ClaudeCodeVS
                     SessionChanged?.Invoke();
                 }
                 Track(message);
+                if (_package.Options.ShowShellOutput) _package.Run(() => _shell.ShowAsync(message));
                 _post("cli", new { message });
                 if (IsToolResult(message) || (string)message["type"] == "result")
                     _package.Run(async () =>

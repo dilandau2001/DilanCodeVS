@@ -18,8 +18,8 @@ namespace ClaudeCodeVS
 {
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
     [Guid("6f0d2a51-0e3c-4d0c-9a7b-2c1f5e8b4a10")]
-    [ProvideMenuResource("Menus.ctmenu", 8)]
-    [ProvideToolWindow(typeof(ClaudeToolWindow), Style = VsDockStyle.Tabbed, Window = EnvDTE.Constants.vsWindowKindSolutionExplorer)]
+    [ProvideMenuResource("Menus.ctmenu", 9)]
+    [ProvideToolWindow(typeof(ClaudeToolWindow), Style = VsDockStyle.Tabbed, Window = EnvDTE.Constants.vsWindowKindSolutionExplorer, MultiInstances = true)]
     [ProvideToolWindow(typeof(ClaudeTerminalWindow), Style = VsDockStyle.Tabbed, Window = "34E76E81-EE4A-11D0-AE2E-00A0C90FFFC3")]
     [ProvideOptionPage(typeof(ClaudeOptions), "Claude Code", "General", 0, 0, true)]
     // El servidor IDE debe existir antes de abrir el panel para que "claude" + /ide lo encuentre.
@@ -47,6 +47,9 @@ namespace ClaudeCodeVS
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
             Instance = this;
+            // Otra cuenta: el CLI y el historial usan esa carpeta. Se hereda por todos los procesos que lance.
+            if (!string.IsNullOrWhiteSpace(Options.ConfigFolder))
+                Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", Environment.ExpandEnvironmentVariables(Options.ConfigFolder.Trim()));
             Host = await VsIdeHost.CreateAsync(this);
             Server = new IdeServer(Host) { Log = message => Debug.WriteLine("[Claude Code] " + message) };
             Server.Tools.AddRange(await AgentTools.CreateAsync(this, Host));
@@ -315,6 +318,25 @@ namespace ClaudeCodeVS
         [Category("Voice"), DisplayName("Microphone")]
         [Description("Empty: the Windows default. Easier to choose from the voice settings in the panel.")]
         public string VoiceMicrophone { get; set; } = "";
+
+        [Category("Panel"), DisplayName("Sound when done or asking permission")]
+        public bool PlaySound { get; set; }
+
+        [Category("Panel"), DisplayName("Show shell commands in the Output window")]
+        [Description("Copies the commands Claude runs and their output to the 'Claude Shell' pane.")]
+        public bool ShowShellOutput { get; set; }
+
+        [Category("Automation"), DisplayName("Run tests after a turn with changes")]
+        [Description("Runs the solution's tests without using quota and offers to fix failures.")]
+        public bool RunTestsAfterEdits { get; set; }
+
+        [Category("Automation"), DisplayName("Command after a turn with changes")]
+        [Description("Run with cmd.exe in the solution folder. Empty: none.")]
+        public string CommandAfterTurn { get; set; } = "";
+
+        [Category("Claude Code"), DisplayName("Config folder (other account)")]
+        [Description("Sets CLAUDE_CONFIG_DIR so this Visual Studio uses another Claude account and history. Empty: the default. Restart Visual Studio after changing it.")]
+        public string ConfigFolder { get; set; } = "";
 
         [Browsable(false)]
         public string TrustedFolders { get; set; } = "";

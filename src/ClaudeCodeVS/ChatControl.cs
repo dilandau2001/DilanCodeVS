@@ -30,8 +30,14 @@ namespace ClaudeCodeVS
         private bool _initialized;
         private List<string> _files;
         private DateTime _filesAt;
+        // Solo una ventana guarda las pestañas y atiende a la voz.
+        private static ChatControl _primaryControl;
+        private readonly bool _primary;
+
         public ChatControl(ClaudeCodePackage package)
         {
+            _primary = _primaryControl == null;
+            if (_primary) _primaryControl = this;
             _package = package;
             Content = Layout();
             Loaded += OnLoaded;
@@ -39,7 +45,7 @@ namespace ClaudeCodeVS
             package.SelectionChanged += OnSelectionChanged;
             VSColorTheme.ThemeChanged += OnThemeChanged;
             ChangeReview.Instance.Changed += PostPending;
-            ConnectVoice();
+            if (_primary) ConnectVoice();
         }
 
         private void OnLoaded(object sender, RoutedEventArgs e)
@@ -433,7 +439,11 @@ namespace ClaudeCodeVS
         public void Dispose()
         {
             ChangeReview.Instance.Changed -= PostPending;
-            DisconnectVoice();
+            if (_primary)
+            {
+                DisconnectVoice();
+                _primaryControl = null;
+            }
             _package.WorkspaceChanged -= OnWorkspaceChanged;
             _package.SelectionChanged -= OnSelectionChanged;
             VSColorTheme.ThemeChanged -= OnThemeChanged;

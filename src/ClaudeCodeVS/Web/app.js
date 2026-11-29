@@ -418,6 +418,15 @@
     view.button('Ignore', () => view.card.remove());
     view.show();
   }
+  function addTestResult(tab, result) {
+    if (result.succeeded === false) { addBuildResult(tab, result); return; }
+    if (!result.failed && !result.outputTail) { note(tab, `✓ Tests passed (${result.passed}/${result.total}).`); return; }
+    const view = addCard(tab, result.failed ? `${result.failed} test(s) failed` : 'The tests could not run');
+    view.card.appendChild(el('pre', '', (result.failures || []).map(f => f.test + ': ' + (f.message || '')).join('\n') || result.outputTail));
+    view.button('Fix with Claude', () => { view.card.remove(); select(tab); run('Run the tests with runTests and fix the failing ones until they all pass.'); }, true);
+    view.button('Ignore', () => view.card.remove());
+    view.show();
+  }
   function addException() {
     const tab = current;
     tab.log.querySelector('.exception')?.remove();
@@ -975,6 +984,7 @@
     error: (m, tab) => append(tab || current, el('div', 'msg error', m.text)),
     info: (m, tab) => note(tab || current, m.text),
     buildResult: (m, tab) => addBuildResult(tab, m.result),
+    testResult: (m, tab) => addTestResult(tab, m.result),
     exception: () => current && addException(),
     mcp: (m, tab) => showMcp(tab, m.status),
     plugins: (m, tab) => showPlugins(tab, m.output),

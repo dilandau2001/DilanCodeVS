@@ -45,6 +45,24 @@ namespace ClaudeCodeVS.Core.Cli
 
         public void Forget(string path) => _files.Remove(path);
 
+        /// <summary>
+        /// El cambio siguiente (o anterior) a una posición, dando la vuelta al llegar al final.
+        /// Los cambios se ordenan por fichero y línea.
+        /// </summary>
+        public static (string path, int line)? Step(IEnumerable<(string path, int line)> changes, string currentPath, int currentLine, bool forward)
+        {
+            var ordered = changes.OrderBy(c => c.path, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.line).ToList();
+            if (ordered.Count == 0) return null;
+            Func<(string path, int line), int> compare = c =>
+            {
+                var file = string.Compare(c.path, currentPath ?? "", StringComparison.OrdinalIgnoreCase);
+                return file != 0 ? file : c.line.CompareTo(currentLine);
+            };
+            if (forward) return ordered.Where(c => compare(c) > 0).Concat(ordered).First();
+            ordered.Reverse();
+            return ordered.Where(c => compare(c) < 0).Concat(ordered).First();
+        }
+
         public IReadOnlyList<PendingHunk> Hunks(string path, string current)
         {
             var result = new List<PendingHunk>();

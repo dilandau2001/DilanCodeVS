@@ -134,6 +134,15 @@ namespace ClaudeCodeVS
         }
 
         /// <summary>Abre el fichero y coloca el cursor en una línea (base 1).</summary>
+        /// <summary>TFVC y similares dejan los ficheros de solo lectura hasta desprotegerlos.</summary>
+        public void CheckOut(string path)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReadOnly) == 0) return;
+            var source = _dte.SourceControl;
+            if (source != null && source.IsItemUnderSCC(path) && !source.IsItemCheckedOut(path)) source.CheckOutItem(path);
+        }
+
         public void OpenAtLine(string filePath, int line)
         {
             ThreadHelper.ThrowIfNotOnUIThread();

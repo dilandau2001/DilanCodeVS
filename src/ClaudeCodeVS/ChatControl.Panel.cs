@@ -36,7 +36,7 @@ namespace ClaudeCodeVS
                 await NotifyAsync();
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 SpeakResult(tab, conversation);
-                if (edited && _package.Options.BuildAfterEdits) await BuildAfterEditsAsync(tab);
+                if (edited) await AfterEditsAsync(tab);
             });
         }
 
@@ -51,7 +51,7 @@ namespace ClaudeCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var folder = _package.Host.WorkspaceFolder;
-            var saved = folder == null || !_package.Options.RestoreTabs ? new List<SavedTab>() : State(folder).Tabs;
+            var saved = folder == null || !_primary || !_package.Options.RestoreTabs ? new List<SavedTab>() : State(folder).Tabs;
             var tabs = new JArray();
             var history = new List<(string tab, string directory, string session)>();
             foreach (var item in saved)
@@ -85,7 +85,7 @@ namespace ClaudeCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var folder = _package.Host.WorkspaceFolder;
-            if (folder == null) return;
+            if (folder == null || !_primary) return;
             var state = State(folder);
             state.Tabs = _conversations.Values.Where(c => c.SessionId != null).Select(c => new SavedTab
             {
@@ -353,17 +353,52 @@ namespace ClaudeCodeVS
 
         // ---------- compilar, avisos y excepciones ----------
 
-        private async Task BuildAfterEditsAsync(string tab)
+        /// <summary>Lo que el usuario haya activado para cuando un turno cambia ficheros. No usa cuota.</summary>
+        private async Task AfterEditsAsync(string tab)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var options = _package.Options;
+            if (options.BuildAfterEdits && !await BuildAfterEditsAsync(tab)) return;
+            if (options.RunTestsAfterEdits) await TestAfterEditsAsync(tab);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var command = options.CommandAfterTurn?.Trim();
+            var folder = _package.Host.WorkspaceFolder;
+            if (string.IsNullOrEmpty(command) || folder == null || !ConfirmTrust(folder)) return;
+            var (code, output) = await RunAsync("cmd.exe", "/d /s /c \"" + command + "\"", folder, true);
+            output = output.Trim();
+            if (output.Length > 3000) output = "…" + output.Substring(output.Length - 3000);
+            PostTo(tab, "info", new { text = $"{command} (exit code {code})\n{output}" });
+        }
+
+        private async Task TestAfterEditsAsync(string tab)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var tests = _package.Server.Tools.FirstOrDefault(t => t.Name == "runTests");
+            if (tests == null) return;
+            try
+            {
+                var result = await tests.InvokeAsync(new JObject(), _package.DisposalToken);
+                PostTo(tab, "testResult", new { result });
+            }
+            catch (InvalidOperationException ex) { PostTo(tab, "info", new { text = ex.Message }); }
+        }
+
+        private async System.Threading.Tasks.Task<bool> BuildAfterEditsAsync(string tab)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var build = _package.Server.Tools.FirstOrDefault(t => t.Name == "buildSolution");
-            if (build == null) return;
+            if (build == null) return false;
             try
             {
                 var result = await build.InvokeAsync(new JObject(), _package.DisposalToken);
                 PostTo(tab, "buildResult", new { result });
+                return (bool?)result["succeeded"] == true;
             }
-            catch (InvalidOperationException ex) { PostTo(tab, "info", new { text = ex.Message }); }
+            catch (InvalidOperationException ex)
+            {
+                PostTo(tab, "info", new { text = ex.Message });
+                return false;
+            }
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -385,6 +420,7 @@ namespace ClaudeCodeVS
         private async Task NotifyAsync()
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (_package.Options.PlaySound) System.Media.SystemSounds.Asterisk.Play();
             if (!_package.Options.Notify) return;
             var window = System.Windows.Application.Current?.MainWindow;
             if (window == null) return;

@@ -1,7 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel.Design;
+using System.IO;
 using System.Linq;
+using ClaudeCodeVS.Core.Cli;
 using EnvDTE;
 using EnvDTE80;
 using Microsoft.VisualStudio.Shell;
@@ -15,6 +17,9 @@ namespace ClaudeCodeVS
         private void AddExtraCommands(OleMenuCommandService commands)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            AddCommand(commands, 0x0122, () => GoToChangeAsync(true));
+            AddCommand(commands, 0x0123, () => GoToChangeAsync(false));
+            AddCommand(commands, 0x0124, NewChatWindowAsync);
             AddCommand(commands, 0x010B, () => InlineChat.RunAsync(this));
             AddCommand(commands, 0x010C, () => AskAsync("Add documentation comments to the selected code, following the style of the file."));
             AddCommand(commands, 0x010D, () => AskAsync("Simplify the selected code without changing its behaviour, and build to check."));
@@ -44,6 +49,35 @@ namespace ClaudeCodeVS
             AddCommand(commands, 0x0119, () => AskAsync("Review the uncommitted changes (git diff). Report each problem with reportFindings (file, line, severity and explanation) and summarize at the end. Do not change anything."));
             AddCommand(commands, 0x011A, () => AskAsync("Analyze git status and git diff, write a commit message and copy it to the clipboard with setClipboard. Do not commit."));
             AddCommand(commands, 0x0117, () => AskAsync("Run the tests with runTests and fix the failing ones until they all pass."));
+        }
+
+        /// <summary>Salta entre los cambios de Claude pendientes de revisar.</summary>
+        private async Task GoToChangeAsync(bool forward)
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            var view = Host.ActiveView();
+            string path = null;
+            var line = -1;
+            if (view != null && view.TextDataModel.DocumentBuffer.Properties.TryGetProperty(
+                    typeof(Microsoft.VisualStudio.Text.ITextDocument), out Microsoft.VisualStudio.Text.ITextDocument document))
+            {
+                path = Path.GetFullPath(document.FilePath);
+                line = view.Caret.Position.BufferPosition.GetContainingLine().LineNumber;
+            }
+            var next = ReviewSet.Step(ChangeReview.Instance.Positions(), path, line, forward);
+            if (next == null) Host.Status("Claude: no changes to review.");
+            else Host.OpenAtLine(next.Value.path, next.Value.line + 1);
+        }
+
+        /// <summary>Otra ventana de chat, con conversaciones independientes.</summary>
+        private async Task NewChatWindowAsync()
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            var id = 1;
+            while (id < 20 && FindToolWindow(typeof(ClaudeToolWindow), id, false) != null) id++;
+            var window = (ClaudeToolWindow)FindToolWindow(typeof(ClaudeToolWindow), id, true);
+            window.Caption = "Claude Code " + (id + 1);
+            Microsoft.VisualStudio.ErrorHandler.ThrowOnFailure(((Microsoft.VisualStudio.Shell.Interop.IVsWindowFrame)window.Frame).Show());
         }
 
         /// <summary>Con prompt null solo menciona los elementos en el cuadro de texto.</summary>

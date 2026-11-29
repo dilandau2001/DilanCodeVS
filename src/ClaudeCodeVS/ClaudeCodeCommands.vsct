@@ -160,6 +160,18 @@
         <Parent guid="guidCommands" id="ToolsGroup" />
         <Strings><ButtonText>Claude: Talk (Voice)</ButtonText></Strings>
       </Button>
+      <Button guid="guidCommands" id="NextChange" priority="0x010C" type="Button">
+        <Parent guid="guidCommands" id="ToolsGroup" />
+        <Strings><ButtonText>Claude: Next Change to Review</ButtonText></Strings>
+      </Button>
+      <Button guid="guidCommands" id="PreviousChange" priority="0x010D" type="Button">
+        <Parent guid="guidCommands" id="ToolsGroup" />
+        <Strings><ButtonText>Claude: Previous Change to Review</ButtonText></Strings>
+      </Button>
+      <Button guid="guidCommands" id="NewWindow" priority="0x010E" type="Button">
+        <Parent guid="guidCommands" id="ToolsGroup" />
+        <Strings><ButtonText>Claude: New Chat Window</ButtonText></Strings>
+      </Button>
       <Button guid="guidCommands" id="TestExplain" priority="0x0100" type="Button">
         <Parent guid="guidCommands" id="MoreSubGroup" />
         <Strings><ButtonText>Explain failures with Claude</ButtonText></Strings>
@@ -197,6 +209,8 @@
     <KeyBinding guid="guidCommands" id="InlineChat" editor="guidVSStd97" mod1="Control Shift Alt" key1="VK_RETURN" />
     <KeyBinding guid="guidCommands" id="NextEdit" editor="guidVSStd97" mod1="Control Shift Alt" key1="N" />
     <KeyBinding guid="guidCommands" id="VoiceTalk" editor="guidVSStd97" mod1="Control Shift Alt" key1="V" />
+    <KeyBinding guid="guidCommands" id="NextChange" editor="guidVSStd97" mod1="Control Shift Alt" key1="J" />
+    <KeyBinding guid="guidCommands" id="PreviousChange" editor="guidVSStd97" mod1="Control Shift Alt" key1="K" />
   </KeyBindings>
   <Symbols>
     <GuidSymbol name="guidPackage" value="{6f0d2a51-0e3c-4d0c-9a7b-2c1f5e8b4a10}" />
@@ -244,6 +258,9 @@
       <IDSymbol name="GitResolve" value="0x011f" />
       <IDSymbol name="GitCommit" value="0x0120" />
       <IDSymbol name="VoiceTalk" value="0x0121" />
+      <IDSymbol name="NextChange" value="0x0122" />
+      <IDSymbol name="PreviousChange" value="0x0123" />
+      <IDSymbol name="NewWindow" value="0x0124" />
       <IDSymbol name="MoreMenu" value="0x1106" />
       <IDSymbol name="MoreSubGroup" value="0x1107" />
     </GuidSymbol>
