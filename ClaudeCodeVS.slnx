@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/ClaudeCodeVS.Core/ClaudeCodeVS.Core.csproj" />
+  <Project Path="src/ClaudeCodeVS.Voice/ClaudeCodeVS.Voice.csproj" />
+  <Project Path="src/ClaudeCodeVS/ClaudeCodeVS.csproj" />
+  <Project Path="tests/ClaudeCodeVS.Tests/ClaudeCodeVS.Tests.csproj" />
+</Solution>

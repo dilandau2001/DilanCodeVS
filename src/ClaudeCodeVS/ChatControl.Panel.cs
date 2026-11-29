@@ -1,0 +1,390 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using ClaudeCodeVS.Core.Cli;
+using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Threading;
+using Newtonsoft.Json.Linq;
+using Process = System.Diagnostics.Process;
+using Task = System.Threading.Tasks.Task;
+
+namespace ClaudeCodeVS
+{
+    /// <summary>Sesiones guardadas, adjuntos, configuración de Claude Code y avisos.</summary>
+    internal sealed partial class ChatControl
+    {
+        private static PanelState State(string folder) => PanelState.Load(folder);
+
+        private void Observe(string tab, Conversation conversation)
+        {
+            conversation.SessionChanged += () => _package.Run(async () =>
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                SaveTabs();
+            });
+            conversation.NeedsAttention += () => _package.Run(async () =>
+            {
+                await NotifyAsync();
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                SpeakAttention(tab);
+            });
+            conversation.TurnCompleted += edited => _package.Run(async () =>
+            {
+                await NotifyAsync();
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                SpeakResult(tab, conversation);
+                if (edited && _package.Options.BuildAfterEdits) await BuildAfterEditsAsync(tab);
+            });
+        }
+
+        // ---------- pestañas e historial ----------
+
+        private void PostHistory(string tab, string folder, string sessionId)
+        {
+            foreach (var entry in SessionHistory.Load(folder, sessionId)) PostTo(tab, "cli", new { message = entry, history = true });
+        }
+
+        private void PostRestore()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var folder = _package.Host.WorkspaceFolder;
+            var saved = folder == null || !_package.Options.RestoreTabs ? new List<SavedTab>() : State(folder).Tabs;
+            var tabs = new JArray();
+            var history = new List<(string tab, string directory, string session)>();
+            foreach (var item in saved)
+            {
+                // Una conversación borrada del disco haría fallar --resume.
+                if (SessionHistory.Load(item.WorkingDirectory ?? folder, item.SessionId).Count == 0) continue;
+                var id = "r" + Guid.NewGuid().ToString("N");
+                var conversation = For(id);
+                conversation.Resume(item.SessionId);
+                conversation.Title = item.Title;
+                conversation.Mode = item.Mode ?? conversation.Mode;
+                // El modo sin permisos no se restaura solo.
+                if (conversation.Mode == "bypassPermissions") conversation.Mode = "default";
+                conversation.Model = item.Model ?? conversation.Model;
+                conversation.SetEffort(item.Effort);
+                conversation.WorkingDirectory = item.WorkingDirectory;
+                tabs.Add(new JObject
+                {
+                    ["id"] = id, ["title"] = item.Title, ["mode"] = conversation.Mode,
+                    ["model"] = conversation.Model, ["effort"] = item.Effort ?? "",
+                });
+                history.Add((id, item.WorkingDirectory ?? folder, item.SessionId));
+            }
+            Post("restore", new { tabs });
+            foreach (var entry in history) PostHistory(entry.tab, entry.directory, entry.session);
+            // Solo la pestaña visible (la última) arranca ya, para tener comandos y modelos.
+            if (history.Count > 0) StartIfTrusted(For(history[history.Count - 1].tab));
+        }
+
+        private void SaveTabs()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var folder = _package.Host.WorkspaceFolder;
+            if (folder == null) return;
+            var state = State(folder);
+            state.Tabs = _conversations.Values.Where(c => c.SessionId != null).Select(c => new SavedTab
+            {
+                SessionId = c.SessionId,
+                Title = c.Title,
+                Mode = c.Mode,
+                Model = c.Model,
+                Effort = c.Effort,
+                WorkingDirectory = c.WorkingDirectory,
+            }).ToList();
+            TrySave(state, folder);
+        }
+
+        private static void TrySave(PanelState state, string folder)
+        {
+            try { state.Save(folder); }
+            catch (IOException ex) { Debug.WriteLine("[Claude Code] estado: " + ex.Message); }
+            catch (UnauthorizedAccessException ex) { Debug.WriteLine("[Claude Code] estado: " + ex.Message); }
+        }
+
+        private void PostPending()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            Post("pending", new
+            {
+                files = ChangeReview.Instance.Pending()
+                    .Select(f => new { path = f.path, name = Path.GetFileName(f.path), added = f.added, removed = f.removed }),
+            });
+        }
+
+        // ---------- mensajes de la página ----------
+
+        private async Task HandlePanelAsync(string type, string tab, JObject message)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var folder = _package.Host.WorkspaceFolder;
+            switch (type)
+            {
+                case "title":
+                    For(tab).Title = (string)message["title"];
+                    SaveTabs();
+                    break;
+                case "setEffort":
+                    For(tab).SetEffort((string)message["effort"]);
+                    break;
+                case "fork":
+                {
+                    var source = For((string)message["from"]);
+                    if (source.SessionId == null || folder == null) break;
+                    var copy = For(tab);
+                    copy.Resume(source.SessionId);
+                    copy.ForkNext = true;
+                    copy.WorkingDirectory = source.WorkingDirectory;
+                    PostHistory(tab, source.WorkingDirectory ?? folder, source.SessionId);
+                    break;
+                }
+                case "worktree":
+                    For(tab).UseWorktree = true;
+                    break;
+                case "renameSession":
+                case "archiveSession":
+                {
+                    if (folder == null) break;
+                    var state = State(folder);
+                    var id = (string)message["id"];
+                    if (type == "archiveSession") state.Archived.Add(id);
+                    else state.Names[id] = (string)message["name"];
+                    TrySave(state, folder);
+                    ListSessions();
+                    break;
+                }
+                case "attach":
+                    Attach((string)message["name"], (string)message["data"]);
+                    break;
+                case "openText":
+                    OpenText((string)message["name"], (string)message["text"]);
+                    break;
+                case "config":
+                    await ConfigAsync(tab, (string)message["item"]);
+                    break;
+                case "plugin":
+                    await RunCliAsync(tab, "plugin", (bool)message["enable"] ? "enable" : "disable", (string)message["name"]);
+                    await ConfigAsync(tab, "plugins");
+                    break;
+                case "review":
+                {
+                    var path = (string)message["path"];
+                    if ((string)message["action"] == "keep") ChangeReview.Instance.KeepAll(path);
+                    else ChangeReview.Instance.UndoAll(path);
+                    break;
+                }
+                case "searchRefs":
+                    await SearchReferencesAsync((string)message["query"], (int)message["seq"]);
+                    break;
+                case "mcpToggle":
+                    await For(tab).McpToggleAsync((string)message["name"], (bool)message["enabled"]);
+                    await ConfigAsync(tab, "mcp");
+                    break;
+                case "build":
+                    await BuildAfterEditsAsync(tab);
+                    break;
+            }
+        }
+
+        private void Attach(string name, string base64)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var directory = Path.Combine(Conversation.AttachmentsFolder, Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, Path.GetFileName(name));
+            File.WriteAllBytes(path, Convert.FromBase64String(base64));
+            Post("insert", new { text = (path.Contains(" ") ? $"@\"{path}\"" : "@" + path) + " " });
+        }
+
+        private void OpenText(string name, string text)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var directory = Path.Combine(Path.GetTempPath(), "claude-vs-text", Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, Path.GetFileName(name));
+            File.WriteAllText(path, text);
+            _package.Host.OpenAtLine(path, 0);
+        }
+
+        // ---------- configuración de Claude Code ----------
+
+        private async Task ConfigAsync(string tab, string item)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var folder = _package.Host.WorkspaceFolder;
+            var home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+            const string settings = "{\n  \"$schema\": \"https://json.schemastore.org/claude-code-settings.json\"\n}\n";
+            switch (item)
+            {
+                case "userSettings": OpenOrCreate(Path.Combine(home, "settings.json"), settings); break;
+                case "userMemory": OpenOrCreate(Path.Combine(home, "CLAUDE.md"), ""); break;
+                case "projectSettings" when folder != null: OpenOrCreate(Path.Combine(folder, ".claude", "settings.json"), settings); break;
+                case "projectMemory" when folder != null: OpenOrCreate(Path.Combine(folder, "CLAUDE.md"), ""); break;
+                case "mcpFile" when folder != null: OpenOrCreate(Path.Combine(folder, ".mcp.json"), "{\n  \"mcpServers\": {}\n}\n"); break;
+                case "mcp":
+                    PostTo(tab, "mcp", new { status = await For(tab).McpStatusAsync() });
+                    break;
+                case "plugins":
+                    PostTo(tab, "plugins", new { output = await RunCliAsync(tab, "plugin", "list", "--json") });
+                    break;
+                case "skills":
+                    PostTo(tab, "skills", new { items = Skills(home, folder) });
+                    break;
+                case "account":
+                    PostTo(tab, "info", new { text = await RunCliAsync(tab, "auth", "status") });
+                    break;
+                case "login":
+                    await OpenCliTerminalAsync("auth login");
+                    break;
+            }
+        }
+
+        /// <summary>Skills, agentes y comandos propios del usuario y del proyecto.</summary>
+        private static IEnumerable<object> Skills(string home, string folder)
+        {
+            var roots = new List<(string scope, string path)> { ("user", home) };
+            if (folder != null) roots.Add(("project", Path.Combine(folder, ".claude")));
+            foreach (var (scope, root) in roots)
+            {
+                var skills = Path.Combine(root, "skills");
+                if (Directory.Exists(skills))
+                    foreach (var directory in Directory.GetDirectories(skills))
+                    {
+                        var file = Path.Combine(directory, "SKILL.md");
+                        if (File.Exists(file)) yield return new { kind = "skill", scope, name = Path.GetFileName(directory), path = file };
+                    }
+                foreach (var kind in new[] { "agents", "commands" })
+                {
+                    var directory = Path.Combine(root, kind);
+                    if (!Directory.Exists(directory)) continue;
+                    foreach (var file in Directory.GetFiles(directory, "*.md"))
+                        yield return new { kind = kind == "agents" ? "agent" : "command", scope, name = Path.GetFileNameWithoutExtension(file), path = file };
+                }
+            }
+        }
+
+        private void OpenOrCreate(string path, string initial)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (!File.Exists(path))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, initial);
+            }
+            _package.Host.OpenAtLine(path, 0);
+        }
+
+        /// <summary>Subcomandos de gestión del CLI; ninguno llama al modelo.</summary>
+        private async System.Threading.Tasks.Task<string> RunCliAsync(string tab, params string[] args)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var folder = _package.Host.WorkspaceFolder;
+            // Los plugins y la configuración de una carpeta pueden ejecutar código.
+            if (folder == null || !ConfirmTrust(folder)) return "";
+            var executable = ClaudeLocator.Find(_package.Options.ClaudePath)
+                ?? throw new InvalidOperationException("claude.exe was not found.");
+            var command = string.Join(" ", args.Select(ClaudeSession.Quote));
+            var result = await RunAsync(executable, command, folder, !_package.Options.AllowApiKey);
+            return result.output;
+        }
+
+        private static async System.Threading.Tasks.Task<(int code, string output)> RunAsync(string file, string arguments, string folder, bool subscriptionOnly)
+        {
+            await System.Threading.Tasks.TaskScheduler.Default;
+            var info = new ProcessStartInfo(file, arguments)
+            {
+                WorkingDirectory = folder,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+            };
+            if (subscriptionOnly) Billing.UseSubscriptionOnly(info.EnvironmentVariables);
+            info.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
+            using (var process = Process.Start(info))
+            {
+                var output = process.StandardOutput.ReadToEndAsync();
+                var error = process.StandardError.ReadToEndAsync();
+                if (!process.WaitForExit(60000))
+                {
+                    process.Kill();
+                    return (-1, "The command took too long.");
+                }
+                var text = await output;
+                return (process.ExitCode, string.IsNullOrWhiteSpace(text) ? await error : text);
+            }
+        }
+
+        private async Task OpenCliTerminalAsync(string arguments)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var executable = ClaudeLocator.Find(_package.Options.ClaudePath)
+                ?? throw new InvalidOperationException("claude.exe was not found.");
+            Process.Start(new ProcessStartInfo("cmd.exe", $"/s /k \"{ClaudeSession.Quote(executable)} {arguments}\"")
+            {
+                WorkingDirectory = _package.Host.WorkspaceFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                UseShellExecute = true,
+            })?.Dispose();
+        }
+
+        private async Task PullAsync(string tab)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var folder = _package.Host.WorkspaceFolder;
+            // git puede ejecutar hooks del repositorio: solo en carpetas de confianza.
+            if (folder == null || !ConfirmTrust(folder)) return;
+            var (code, output) = await RunAsync("git.exe", "pull --ff-only", folder, false);
+            PostTo(tab, "info", new { text = (code == 0 ? "git pull: " : "git pull failed (continuing without updating): ") + output.Trim() });
+        }
+
+        // ---------- compilar, avisos y excepciones ----------
+
+        private async Task BuildAfterEditsAsync(string tab)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var build = _package.Server.Tools.FirstOrDefault(t => t.Name == "buildSolution");
+            if (build == null) return;
+            try
+            {
+                var result = await build.InvokeAsync(new JObject(), _package.DisposalToken);
+                PostTo(tab, "buildResult", new { result });
+            }
+            catch (InvalidOperationException ex) { PostTo(tab, "info", new { text = ex.Message }); }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FlashInfo
+        {
+            public uint Size;
+            public IntPtr Window;
+            public uint Flags;
+            public uint Count;
+            public uint Timeout;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool FlashWindowEx(ref FlashInfo info);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        private async Task NotifyAsync()
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (!_package.Options.Notify) return;
+            var window = System.Windows.Application.Current?.MainWindow;
+            if (window == null) return;
+            var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            if (GetForegroundWindow() == handle) return;
+            // FLASHW_TRAY | FLASHW_TIMERNOFG: parpadea hasta que el usuario vuelve.
+            var info = new FlashInfo { Window = handle, Flags = 2 | 12, Count = uint.MaxValue };
+            info.Size = (uint)Marshal.SizeOf(typeof(FlashInfo));
+            FlashWindowEx(ref info);
+        }
+    }
+}

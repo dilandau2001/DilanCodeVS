@@ -1,0 +1,444 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using ClaudeCodeVS.Core.Cli;
+using ClaudeCodeVS.Core.Ide;
+using Microsoft.VisualStudio.PlatformUI;
+using Microsoft.VisualStudio.Shell;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using Task = System.Threading.Tasks.Task;
+
+namespace ClaudeCodeVS
+{
+    /// <summary>El panel de chat: une la página web con el proceso de Claude Code.</summary>
+    internal sealed partial class ChatControl : UserControl, IDisposable
+    {
+        private const string Origin = "https://claude-vs.invalid/";
+
+        private readonly ClaudeCodePackage _package;
+        private readonly WebView2 _web = new WebView2();
+        private readonly Dictionary<string, Conversation> _conversations = new Dictionary<string, Conversation>();
+        private readonly List<JObject> _queued = new List<JObject>();
+        private bool _pageReady;
+        private bool _initialized;
+        private List<string> _files;
+        private DateTime _filesAt;
+        public ChatControl(ClaudeCodePackage package)
+        {
+            _package = package;
+            Content = Layout();
+            Loaded += OnLoaded;
+            package.WorkspaceChanged += OnWorkspaceChanged;
+            package.SelectionChanged += OnSelectionChanged;
+            VSColorTheme.ThemeChanged += OnThemeChanged;
+            ChangeReview.Instance.Changed += PostPending;
+            ConnectVoice();
+        }
+
+        private void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            if (_initialized) return;
+            _initialized = true;
+            _package.Run(InitializeWebAsync);
+        }
+
+        private async Task InitializeWebAsync()
+        {
+            var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClaudeCodeVS", "WebView2");
+            var environment = await CoreWebView2Environment.CreateAsync(null, data);
+            await _web.EnsureCoreWebView2Async(environment);
+
+            var core = _web.CoreWebView2;
+            var folder = Path.Combine(Path.GetDirectoryName(typeof(ChatControl).Assembly.Location), "Web");
+            core.SetVirtualHostNameToFolderMapping("claude-vs.invalid", folder, CoreWebView2HostResourceAccessKind.Deny);
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            // La página nunca navega fuera; los enlaces se abren en el navegador del sistema.
+            core.NavigationStarting += (s, e) =>
+            {
+                if (e.Uri.StartsWith(Origin, StringComparison.Ordinal)) return;
+                e.Cancel = true;
+                OpenExternal(e.Uri);
+            };
+            core.NewWindowRequested += (s, e) =>
+            {
+                e.Handled = true;
+                OpenExternal(e.Uri);
+            };
+            core.WebMessageReceived += (s, e) =>
+            {
+                if (!e.Source.StartsWith(Origin, StringComparison.Ordinal)) return;
+                var message = JObject.Parse(e.WebMessageAsJson);
+                _package.Run(() => HandleAsync(message));
+            };
+            core.Navigate(Origin + "index.html");
+        }
+
+        private static void OpenExternal(string uri)
+        {
+            if (Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps))
+                Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+        }
+
+        // ---------- C# -> página ----------
+
+        private void Post(string type, object data = null)
+        {
+            var message = data == null ? new JObject() : JObject.FromObject(data);
+            message["type"] = type;
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (_pageReady) _web.CoreWebView2.PostWebMessageAsJson(message.ToString(Formatting.None));
+                else _queued.Add(message);
+            });
+        }
+
+        public void Mention(string filePath, int? startLine, int endLine)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var mention = "@" + Relative(filePath);
+            if (startLine != null)
+                mention += startLine == endLine ? $"#L{startLine + 1}" : $"#L{startLine + 1}-{endLine + 1}";
+            Post("insert", new { text = mention + " " });
+            _web.Focus();
+        }
+
+        private string Relative(string path)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var root = _package.Host.WorkspaceFolder;
+            return root != null && path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)
+                ? path.Substring(root.Length + 1).Replace('\\', '/')
+                : path;
+        }
+
+        private void OnSelectionChanged(SelectionInfo selection)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            Post("selection", new
+            {
+                file = Path.GetFileName(selection.FilePath),
+                lines = selection.IsEmpty ? 0 : selection.EndLine - selection.StartLine + (selection.EndCharacter > 0 ? 1 : 0),
+            });
+        }
+
+        private void OnThemeChanged(ThemeChangedEventArgs e) => PostTheme();
+
+        private void PostTheme()
+        {
+            string Css(ThemeResourceKey key)
+            {
+                var color = VSColorTheme.GetThemedColor(key);
+                return $"#{color.R:x2}{color.G:x2}{color.B:x2}";
+            }
+            Post("theme", new
+            {
+                bg = Css(EnvironmentColors.ToolWindowBackgroundColorKey),
+                fg = Css(EnvironmentColors.ToolWindowTextColorKey),
+                border = Css(EnvironmentColors.ToolWindowBorderColorKey),
+                input = Css(EnvironmentColors.ComboBoxBackgroundColorKey),
+                muted = Css(EnvironmentColors.SystemGrayTextColorKey),
+            });
+        }
+
+        // ---------- página -> C# ----------
+
+        private Conversation For(string tab)
+        {
+            if (!_conversations.TryGetValue(tab, out var conversation))
+            {
+                conversation = new Conversation(_package, (type, data) => PostTo(tab, type, data), ConfirmTrust);
+                Observe(tab, conversation);
+                _conversations[tab] = conversation;
+            }
+            return conversation;
+        }
+
+        private void PostTo(string tab, string type, object data)
+        {
+            var message = data == null ? new JObject() : JObject.FromObject(data);
+            message["tab"] = tab;
+            Post(type, message);
+        }
+
+        private void PostSettings()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var options = _package.Options;
+            Post("settings", new
+            {
+                mode = options.PermissionMode,
+                model = options.Model,
+                folder = _package.Host.WorkspaceFolder,
+                allowBypass = options.AllowBypassPermissions,
+            });
+        }
+
+        private async Task HandleAsync(JObject message)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var tab = (string)message["tab"];
+            switch ((string)message["type"])
+            {
+                case "ready":
+                    _pageReady = true;
+                    PostTheme();
+                    PostSettings();
+                    foreach (var queued in _queued) _web.CoreWebView2.PostWebMessageAsJson(queued.ToString(Formatting.None));
+                    _queued.Clear();
+                    var current = _package.Host.ReadSelection();
+                    if (current != null) OnSelectionChanged(current);
+                    PostRestore();
+                    PostPending();
+                    break;
+                case "open":
+                    StartIfTrusted(For(tab));
+                    break;
+                case "send":
+                    if ((bool?)message["voice"] != true) _spokenTabs.Remove(tab);
+                    await SendAsync(tab, message);
+                    break;
+                case "stop":
+                    await For(tab).InterruptAsync();
+                    break;
+                case "close":
+                    if (_conversations.TryGetValue(tab, out var closing))
+                    {
+                        _conversations.Remove(tab);
+                        closing.Dispose();
+                        SaveTabs();
+                    }
+                    break;
+                case "listSessions":
+                    ListSessions();
+                    break;
+                case "resume":
+                    Resume(tab, (string)message["id"]);
+                    break;
+                case "setMode":
+                    await For(tab).SetModeAsync((string)message["mode"]);
+                    break;
+                case "setModel":
+                    await For(tab).SetModelAsync((string)message["model"]);
+                    break;
+                case "permission":
+                    For(tab).Respond((string)message["id"], message);
+                    break;
+                case "rewind":
+                    try { await For(tab).RewindAsync((string)message["messageId"], (bool)message["dryRun"]); }
+                    catch (Exception ex) { PostTo(tab, "error", new { text = "Could not undo: " + ex.Message }); }
+                    break;
+                case "openFile":
+                {
+                    var path = (string)message["path"];
+                    var root = _package.Host.WorkspaceFolder;
+                    if (root != null && !Path.IsPathRooted(path)) path = Path.Combine(root, path);
+                    _package.Host.OpenAtLine(path, (int?)message["line"] ?? 0);
+                    break;
+                }
+                case "searchFiles":
+                    await SearchFilesAsync((string)message["query"], (int)message["seq"]);
+                    break;
+                case "voice":
+                    // El dictado de Windows escribe donde esté el foco.
+                    if (_package.Options.VoiceInteraction == VoiceInteraction.WindowsDictation) _web.Focus();
+                    await HandleVoiceAsync("voice", tab, message);
+                    break;
+                case "voiceSent":
+                case "voiceOpenSettings":
+                case "voiceSet":
+                case "voiceDownload":
+                case "voiceCancel":
+                case "voiceDelete":
+                    await HandleVoiceAsync((string)message["type"], tab, message);
+                    break;
+                default:
+                    await HandlePanelAsync((string)message["type"], tab, message);
+                    break;
+                case "terminal":
+                    await _package.OpenTerminalAsync(tab != null && _conversations.TryGetValue(tab, out var open) ? open.SessionId : null);
+                    break;
+            }
+        }
+
+        private async Task SendAsync(string tab, JObject message)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            try
+            {
+                var content = new JArray();
+                foreach (var image in message["images"] as JArray ?? new JArray())
+                    content.Add(new JObject
+                    {
+                        ["type"] = "image",
+                        ["source"] = new JObject { ["type"] = "base64", ["media_type"] = image["mediaType"], ["data"] = image["data"] },
+                    });
+                var text = (string)message["text"] ?? "";
+                if (text.Length > 0) content.Add(new JObject { ["type"] = "text", ["text"] = text });
+
+                // El bloque del IDE va detrás del texto para que los comandos /... sigan siendo los primeros.
+                if ((bool?)message["includeContext"] == true && !text.StartsWith("/", StringComparison.Ordinal))
+                {
+                    var context = IdeContext();
+                    if (context != null) content.Add(new JObject { ["type"] = "text", ["text"] = context });
+                }
+                if (!text.StartsWith("/", StringComparison.Ordinal))
+                    foreach (var block in await ExpandReferencesAsync(text))
+                        content.Add(new JObject { ["type"] = "text", ["text"] = block });
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+                _package.Host.SaveAll();
+                var conversation = For(tab);
+                if (conversation.SessionId == null && _package.Options.PullBeforeFirstPrompt) await PullAsync(tab);
+                await conversation.SendAsync(content, (string)message["messageId"]);
+            }
+            catch (Exception ex)
+            {
+                PostTo(tab, "error", new { text = ex.Message });
+                PostTo(tab, "busy", new { busy = false });
+            }
+        }
+
+        /// <summary>Envía una petición desde un menú de Visual Studio a la pestaña activa.</summary>
+        public void Ask(string prompt) => Post("prompt", new { text = prompt });
+        private string IdeContext()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var selection = _package.Host.ReadSelection();
+            if (selection == null) return null;
+            if (selection.IsEmpty)
+                return $"<ide_opened_file>The user has the file {selection.FilePath} open in Visual Studio. It may or may not be related to the request.</ide_opened_file>";
+            var text = selection.Text.Length > 20000 ? selection.Text.Substring(0, 20000) + "\n[truncated]" : selection.Text;
+            return $"<ide_selection>The user selected lines {selection.StartLine + 1} to {selection.EndLine + 1} of {selection.FilePath}:\n{text}\n</ide_selection>";
+        }
+
+        /// <summary>Arranca ya el proceso para tener comandos y modelos, sin preguntar nada al abrir el panel.</summary>
+        private void StartIfTrusted(Conversation conversation)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var folder = _package.Host.WorkspaceFolder;
+            if (folder == null || !IsTrusted(folder) || ClaudeLocator.Find(_package.Options.ClaudePath) == null) return;
+            conversation.EnsureSession();
+        }
+        private bool IsTrusted(string folder) =>
+            _package.Options.TrustedFolders.Split('|').Contains(folder, StringComparer.OrdinalIgnoreCase);
+
+        // En modo -p el CLI no muestra su diálogo de confianza, así que lo pide el plugin:
+        // los hooks y la configuración de una carpeta pueden ejecutar comandos.
+        private bool ConfirmTrust(string folder)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var options = _package.Options;
+            var trusted = options.TrustedFolders.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
+            if (IsTrusted(folder)) return true;
+
+            var answer = MessageBox.Show(
+                $"Do you trust the files in this folder?\n\n{folder}\n\nClaude Code will be able to read, edit and run files in it, and will apply its settings and hooks.",
+                "Claude Code", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) return false;
+            options.TrustedFolders = string.Join("|", trusted.Concat(new[] { folder }));
+            options.SaveSettingsToStorage();
+            return true;
+        }
+
+        private void ListSessions()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var folder = _package.Host.WorkspaceFolder;
+            var sessions = folder == null ? new SessionSummary[0] : State(folder).Decorate(SessionHistory.List(folder, 200)).ToArray();
+            Post("sessions", new
+            {
+                sessions = sessions.Select(s => new { id = s.Id, title = s.Title, date = s.LastWriteUtc.ToLocalTime().ToString("g") }),
+            });
+        }
+
+        private void Resume(string tab, string sessionId)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var folder = _package.Host.WorkspaceFolder;
+            if (folder == null) return;
+            var conversation = For(tab);
+            conversation.Dispose();
+            conversation.Resume(sessionId);
+            PostHistory(tab, folder, sessionId);
+            StartIfTrusted(conversation);
+            SaveTabs();
+        }
+        private async Task SearchFilesAsync(string query, int seq)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var root = _package.Host.WorkspaceFolder;
+            if (root == null) return;
+
+            if (_files == null || DateTime.UtcNow - _filesAt > TimeSpan.FromSeconds(30))
+            {
+                _files = await Task.Run(() => EnumerateFiles(root));
+                _filesAt = DateTime.UtcNow;
+            }
+            var matches = _files
+                .Where(f => f.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                .OrderBy(f => Path.GetFileName(f).StartsWith(query, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(f => f.Length)
+                .Take(20)
+                .ToList();
+            Post("files", new { seq, files = matches });
+        }
+
+        private static List<string> EnumerateFiles(string root)
+        {
+            var skip = new HashSet<string>(new[] { ".git", ".vs", "bin", "obj", "node_modules", "packages" }, StringComparer.OrdinalIgnoreCase);
+            var result = new List<string>();
+            var pending = new Stack<string>();
+            pending.Push(root);
+            while (pending.Count > 0 && result.Count < 20000)
+            {
+                var directory = pending.Pop();
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(directory))
+                        result.Add(file.Substring(root.Length + 1).Replace('\\', '/'));
+                    foreach (var child in Directory.EnumerateDirectories(directory))
+                        if (!skip.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
+                            pending.Push(child);
+                }
+                catch (UnauthorizedAccessException) { }
+                catch (IOException) { }
+            }
+            return result;
+        }
+
+        private void CloseAll()
+        {
+            foreach (var conversation in _conversations.Values.ToList()) conversation.Dispose();
+            _conversations.Clear();
+        }
+
+        private void OnWorkspaceChanged()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            _files = null;
+            CloseAll();
+            Post("workspace");
+            PostSettings();
+            PostRestore();
+        }
+
+        public void Dispose()
+        {
+            ChangeReview.Instance.Changed -= PostPending;
+            DisconnectVoice();
+            _package.WorkspaceChanged -= OnWorkspaceChanged;
+            _package.SelectionChanged -= OnSelectionChanged;
+            VSColorTheme.ThemeChanged -= OnThemeChanged;
+            CloseAll();
+            _web.Dispose();
+        }
+    }
+}

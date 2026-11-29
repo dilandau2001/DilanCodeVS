@@ -1,0 +1,1045 @@
+'use strict';
+(function () {
+  const host = window.chrome && window.chrome.webview;
+  const send = (type, data) => host ? host.postMessage(Object.assign({ type }, data)) : window.claudeSent?.push(Object.assign({ type }, data));
+  const $ = id => document.getElementById(id);
+  const logs = $('logs'), input = $('input'), suggestions = $('suggestions');
+  const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+
+  const tabs = new Map();       // una conversación por pestaña
+  let current = null, nextTab = 0, defaults = { mode: 'default', model: '' }, allowBypass = false;
+  let commands = [], images = [], fileSeq = 0, choices = [], active = 0, sessionList = [];
+
+  // ---------- utilidades ----------
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function button(text, onClick, className, title) {
+    const node = el('button', className, text);
+    if (title) node.title = title;
+    node.onclick = onClick;
+    return node;
+  }
+  function append(tab, node) {
+    const log = tab.log;
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    log.appendChild(node);
+    if (atBottom) log.scrollTop = log.scrollHeight;
+    return node;
+  }
+  const note = (tab, text) => append(tab, el('div', 'msg note', text));
+  const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const lineCount = text => text ? String(text).replace(/\n$/, '').split('\n').length : 0;
+  const fileName = path => String(path).split(/[\\/]/).pop();
+
+  // Markdown mínimo. Todo el texto se escapa antes de generar etiquetas.
+  function inline(text) {
+    return text.split(/(`[^`]+`)/).map(part => {
+      if (part.length > 1 && part.startsWith('`') && part.endsWith('`')) return '<code>' + escapeHtml(part.slice(1, -1)) + '</code>';
+      return escapeHtml(part)
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+        .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a data-href="$2">$1</a>');
+    }).join('');
+  }
+  function markdown(source) {
+    const lines = source.replace(/\r/g, '').split('\n');
+    let html = '', i = 0;
+    const isBlock = l => /^(```|#{1,6}\s|\s*([-*]|\d+\.)\s|\|)/.test(l);
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.startsWith('```')) {
+        const code = [];
+        for (i++; i < lines.length && !lines[i].startsWith('```'); i++) code.push(lines[i]);
+        i++;
+        html += '<div class="code"><button class="copy" title="Copy">⧉</button><pre><code>' + escapeHtml(code.join('\n')) + '</code></pre></div>';
+      } else if (/^#{1,6}\s/.test(line)) {
+        const level = Math.min(line.match(/^#+/)[0].length + 1, 6);
+        html += `<h${level}>${inline(line.replace(/^#+\s/, ''))}</h${level}>`;
+        i++;
+      } else if (/^\s*([-*]|\d+\.)\s/.test(line)) {
+        const tag = /^\s*\d/.test(line) ? 'ol' : 'ul';
+        html += `<${tag}>`;
+        for (; i < lines.length && /^\s*([-*]|\d+\.)\s/.test(lines[i]); i++)
+          html += '<li>' + inline(lines[i].replace(/^\s*([-*]|\d+\.)\s/, '')) + '</li>';
+        html += `</${tag}>`;
+      } else if (line.startsWith('|')) {
+        html += '<table>';
+        let head = true;
+        for (; i < lines.length && lines[i].startsWith('|'); i++) {
+          if (/^[|\s:-]+$/.test(lines[i])) continue;
+          const cell = head ? 'th' : 'td';
+          head = false;
+          html += '<tr>' + lines[i].replace(/^\||\|$/g, '').split('|').map(c => `<${cell}>${inline(c.trim())}</${cell}>`).join('') + '</tr>';
+        }
+        html += '</table>';
+      } else if (line.trim() === '') {
+        i++;
+      } else {
+        const paragraph = [line];
+        for (i++; i < lines.length && lines[i].trim() && !isBlock(lines[i]); i++) paragraph.push(lines[i]);
+        html += '<p>' + paragraph.map(inline).join('<br>') + '</p>';
+      }
+    }
+    return html;
+  }
+
+  // ---------- mensajes ----------
+  function addStar(node, source) {
+    node.dataset.source = source;
+    node.appendChild(button('☆', e => {
+      e.target.textContent = node.classList.toggle('starred') ? '★' : '☆';
+    }, 'star', 'Bookmark answer'));
+  }
+  function assistantText(tab, text) {
+    const node = el('div', 'msg answer');
+    node.innerHTML = markdown(text);
+    addStar(node, text);
+    return append(tab, node);
+  }
+  function userMessage(tab, text, messageId) {
+    const node = el('div', 'msg user', text);
+    node.dataset.source = text;
+    if (messageId)
+      node.prepend(button('↶', () => { if (!tab.busy) send('rewind', { tab: tab.id, messageId, dryRun: true }); }, '',
+        'Undo the file changes made since this message'));
+    return append(tab, node);
+  }
+
+  // ---------- herramientas ----------
+  function toolSummary(name, args) {
+    const target = args.file_path || args.command || args.pattern || args.url || args.query || args.description || args.symbolName || args.filter || '';
+    return name.replace(/^mcp__/, '').replace('visualstudio__', 'VS · ') + (target ? '  ' + String(target).split('\n')[0].slice(0, 110) : '');
+  }
+  function diffBlock(removed, added) {
+    const pre = el('pre');
+    for (const l of removed) pre.appendChild(el('div', 'del', '- ' + l));
+    for (const l of added) pre.appendChild(el('div', 'add', '+ ' + l));
+    return pre;
+  }
+  function toolBody(name, args) {
+    const box = el('div');
+    if (name === 'TodoWrite' && args.todos) {
+      const list = el('ul', 'todos');
+      for (const t of args.todos) list.appendChild(el('li', '', (t.status === 'completed' ? '☑ ' : t.status === 'in_progress' ? '▶ ' : '☐ ') + t.content));
+      box.appendChild(list);
+      return box;
+    }
+    if (args.file_path) {
+      const link = el('a', '', args.file_path);
+      link.onclick = () => send('openFile', { path: args.file_path, line: args.offset || 0 });
+      box.appendChild(link);
+    }
+    const edits = name === 'Edit' ? [args] : name === 'MultiEdit' ? args.edits || [] : [];
+    if (edits.length) {
+      for (const e of edits) box.appendChild(diffBlock(String(e.old_string || '').split('\n'), String(e.new_string || '').split('\n')));
+    } else if (name === 'ExitPlanMode') {
+      const plan = el('div', 'msg');
+      plan.innerHTML = markdown(args.plan || '');
+      box.appendChild(plan);
+    } else {
+      const text = name === 'Write' ? args.content : name === 'Bash' || name === 'PowerShell' ? args.command : JSON.stringify(args, null, 2);
+      if (text) box.appendChild(el('pre', '', String(text).slice(0, 20000)));
+    }
+    return box;
+  }
+  function addTool(tab, block) {
+    const node = el('details', 'tool');
+    node.appendChild(el('summary', '', toolSummary(block.name, block.input || {})));
+    node.appendChild(toolBody(block.name, block.input || {}));
+    if (block.name === 'TodoWrite') node.open = true;
+    tab.tools.set(block.id, append(tab, node));
+  }
+  function addResult(tab, block) {
+    const node = tab.tools.get(block.tool_use_id);
+    if (!node) return;
+    const content = typeof block.content === 'string' ? block.content
+      : (block.content || []).map(c => c.text || '[' + c.type + ']').join('\n');
+    if (block.is_error) node.classList.add('failed');
+    node.appendChild(el('pre', '', content.slice(0, 8000)));
+  }
+  /** Actividad de un subagente, dentro de la herramienta que lo lanzó. */
+  function onSubagent(tab, message) {
+    const node = tab.tools.get(message.parent_tool_use_id);
+    if (!node || message.type !== 'assistant') return;
+    for (const block of message.message.content || [])
+      if (block.type === 'tool_use') node.appendChild(el('div', 'sub', '↳ ' + toolSummary(block.name, block.input || {})));
+  }
+
+  // ---------- resumen del turno y uso ----------
+  function trackEdit(turn, block) {
+    if (!turn || !EDIT_TOOLS.includes(block.name)) return;
+    const args = block.input || {};
+    const path = args.file_path || args.notebook_path;
+    if (!path) return;
+    const edits = block.name === 'MultiEdit' ? args.edits || [] : [args];
+    let add = 0, del = 0;
+    for (const e of edits) {
+      add += lineCount(block.name === 'Write' ? e.content : e.new_string ?? e.new_source);
+      del += lineCount(e.old_string);
+    }
+    turn.pending.set(block.id, { path, add, del });
+  }
+  function commitEdit(turn, block) {
+    const edit = turn?.pending.get(block.tool_use_id);
+    if (!edit || block.is_error) return;
+    const file = turn.files.get(edit.path) || { add: 0, del: 0 };
+    file.add += edit.add;
+    file.del += edit.del;
+    turn.files.set(edit.path, file);
+  }
+  const tokens = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+  function turnSummary(tab, result) {
+    const turn = tab.turn;
+    tab.turn = null;
+    if (!turn) return;
+    const usage = result.usage || {};
+    const parts = [];
+    if (result.duration_ms) parts.push(Math.round(result.duration_ms / 1000) + ' s');
+    if (usage.output_tokens) parts.push(tokens(usage.output_tokens) + ' output tokens');
+    if (!turn.files.size) {
+      if (parts.length) append(tab, el('div', 'stats', parts.join(' · ')));
+      return;
+    }
+    const card = el('div', 'changes');
+    card.appendChild(el('strong', '', `${turn.files.size} file(s) changed`));
+    for (const [path, file] of turn.files) {
+      const row = el('div');
+      const link = el('a', '', fileName(path));
+      link.title = path;
+      link.onclick = () => send('openFile', { path, line: 0 });
+      row.append(link, el('span', 'add', ' +' + file.add), el('span', 'del', ' −' + file.del));
+      card.appendChild(row);
+    }
+    card.appendChild(el('div', 'stats', parts.join(' · ')));
+    append(tab, card);
+  }
+  function showMeter() {
+    const meter = $('meter');
+    const tab = current;
+    meter.hidden = !tab?.used;
+    if (meter.hidden) return;
+    const percent = Math.min(100, Math.round(tab.used * 100 / tab.window));
+    meter.textContent = `Context ${percent}%`;
+    meter.classList.toggle('warn', percent >= 80);
+    meter.title = `${tokens(tab.used)} of ${tokens(tab.window)} tokens. Click for the breakdown (/context).` + (tab.limit ? '\n' + tab.limit : '');
+  }
+  function onRateLimit(tab, info) {
+    if (!info) return;
+    const names = { five_hour: '5-hour limit', seven_day: 'weekly limit', seven_day_opus: 'weekly Opus limit' };
+    const reset = info.resetsAt ? new Date(info.resetsAt * 1000).toLocaleString() : '';
+    const used = typeof info.utilization === 'number' ? ` ${Math.round(info.utilization * (info.utilization <= 1 ? 100 : 1))}% used` : '';
+    tab.limit = `${names[info.rateLimitType] || info.rateLimitType || 'Plan limit'}:${used}${reset ? ' resets ' + reset : ''}`;
+    if (info.status && info.status !== 'allowed' && info.status !== tab.limitStatus) note(tab, '⚠ ' + tab.limit);
+    tab.limitStatus = info.status;
+    if (tab === current) showMeter();
+  }
+
+  // ---------- mensajes del CLI ----------
+  function onCli(tab, message, history) {
+    if (message.parent_tool_use_id) { onSubagent(tab, message); return; }
+    const log = tab.log;
+    if (message.type === 'stream_event') {
+      const event = message.event;
+      if (event.type === 'message_start') tab.streamingId = event.message.id;
+      else if (event.type === 'content_block_start' && (event.content_block.type === 'text' || event.content_block.type === 'thinking')) {
+        tab.streamed.add(tab.streamingId);
+        const thinking = event.content_block.type === 'thinking';
+        const node = el(thinking ? 'details' : 'div', thinking ? 'msg thinking' : 'msg answer');
+        let target = node;
+        if (thinking) { node.appendChild(el('summary', '', 'Thinking…')); target = node.appendChild(el('div')); }
+        tab.stream = { node: append(tab, node), target, text: '', thinking };
+      } else if (event.type === 'content_block_delta' && tab.stream) {
+        const stream = tab.stream;
+        stream.text += event.delta.text || event.delta.thinking || '';
+        const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+        if (stream.thinking) stream.target.textContent = stream.text;
+        else stream.target.innerHTML = markdown(stream.text);
+        if (atBottom) log.scrollTop = log.scrollHeight;
+      } else if (event.type === 'content_block_stop' && tab.stream) {
+        if (tab.stream.thinking && !tab.stream.text) tab.stream.node.remove();
+        else if (!tab.stream.thinking) addStar(tab.stream.node, tab.stream.text);
+        tab.stream = null;
+      }
+    } else if (message.type === 'assistant') {
+      const done = tab.streamed.has(message.message.id);
+      for (const block of message.message.content || []) {
+        if (block.type === 'tool_use') { addTool(tab, block); trackEdit(tab.turn, block); }
+        else if (block.type === 'text' && !done) assistantText(tab, block.text);
+      }
+      const u = message.message.usage;
+      if (u) {
+        tab.used = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) || tab.used;
+        if (tab === current) showMeter();
+      }
+    } else if (message.type === 'user') {
+      let content = message.message.content;
+      if (typeof content === 'string') content = [{ type: 'text', text: content }];
+      for (const block of content || []) {
+        if (block.type === 'tool_result') { addResult(tab, block); commitEdit(tab.turn, block); }
+        // Los mensajes propios ya están pintados; solo se repintan al cargar el historial.
+        else if (history && block.type === 'text' && !block.text.startsWith('<')) {
+          setTitle(tab, block.text);
+          userMessage(tab, block.text, message.uuid);
+          tab.sent.push(block.text);
+        }
+      }
+    } else if (message.type === 'result') {
+      if (message.is_error && message.result) append(tab, el('div', 'msg error', message.result));
+      else if (message.result && !log.lastElementChild?.textContent) assistantText(tab, message.result);
+      const windows = Object.values(message.modelUsage || {}).map(m => m.contextWindow).filter(Boolean);
+      if (windows.length) tab.window = Math.max(...windows);
+      turnSummary(tab, message);
+      if (typeof message.total_cost_usd === 'number') $('status').title = 'Equivalent API cost: $' + message.total_cost_usd.toFixed(4);
+      setBusy(tab, false);
+      if (tab === current) showMeter();
+      if (message.is_error) tab.held = true;
+      if (!tab.held) sendQueued(tab);
+      else if (tab === current) showQueue();
+    } else if (message.type === 'rate_limit_event') {
+      onRateLimit(tab, message.rate_limit_info);
+    } else if (message.type === 'system') {
+      if ((message.subtype === 'init' || message.subtype === 'status') && message.permissionMode) {
+        tab.mode = message.permissionMode;
+        if (tab === current) $('mode').value = tab.mode;
+      }
+      if (message.subtype === 'compact_boundary') { note(tab, 'Conversation compacted.'); tab.used = 0; showMeter(); }
+      if (message.subtype === 'local_command_output' && message.content) assistantText(tab, message.content);
+    }
+  }
+
+  // ---------- permisos ----------
+  function addCard(tab, title) {
+    const card = el('div', 'card'), actions = el('div', 'actions');
+    if (title) card.appendChild(el('strong', '', title));
+    return {
+      card, actions,
+      button(text, onClick, primary) { actions.appendChild(button(text, onClick, primary ? 'primary' : '')); },
+      show() { card.appendChild(actions); append(tab, card); return card; },
+    };
+  }
+  function addPermission(tab, request) {
+    const view = addCard(tab), card = view.card;
+    const answer = data => send('permission', Object.assign({ tab: tab.id, id: request.id }, data));
+    if (request.tool === 'AskUserQuestion') {
+      const groups = (request.input.questions || []).map((q, index) => {
+        card.appendChild(el('strong', '', q.question));
+        const inputs = (q.options || []).map(option => {
+          const label = el('label'), box = el('input');
+          box.type = q.multiSelect ? 'checkbox' : 'radio';
+          box.name = request.id + index;
+          box.value = option.label;
+          label.append(box, ' ' + option.label, el('small', '', option.description || ''));
+          card.appendChild(label);
+          return box;
+        });
+        const other = el('input');
+        other.type = 'text';
+        other.placeholder = 'Other answer…';
+        card.appendChild(other);
+        return { question: q.question, inputs, other };
+      });
+      view.button('Answer', () => {
+        const answers = {};
+        for (const g of groups)
+          answers[g.question] = g.other.value.trim() || g.inputs.filter(i => i.checked).map(i => i.value).join(', ');
+        if (Object.values(answers).every(Boolean)) answer({ allow: true, answers });
+      }, true);
+      view.button('Skip', () => answer({ allow: false }));
+    } else {
+      const plan = request.tool === 'ExitPlanMode';
+      const title = el('strong', '', plan ? 'Run this plan?' : 'Allow ' + toolSummary(request.tool, request.input) + '?');
+      if (!plan && request.risk && request.risk !== 'low')
+        title.prepend(el('span', 'risk ' + request.risk, request.risk === 'high' ? 'High risk' : 'Medium risk'));
+      card.appendChild(title);
+      let boxes = null;
+      if (request.hunks) {
+        card.appendChild(el('small', '', 'Uncheck the blocks you do not want to apply.'));
+        boxes = request.hunks.map(hunk => {
+          const label = el('label', 'hunk'), box = el('input');
+          box.type = 'checkbox';
+          box.checked = true;
+          label.append(box, ' Line ' + hunk.line);
+          card.append(label, diffBlock(hunk.removed, hunk.added));
+          return box;
+        });
+      } else card.appendChild(toolBody(request.tool, request.input));
+      const reason = el('input');
+      reason.type = 'text';
+      reason.placeholder = plan ? 'Comments on the plan (optional)' : 'If you reject, say what to do instead (optional)';
+      card.appendChild(reason);
+      const chosen = () => boxes ? boxes.map((b, i) => b.checked ? i : -1).filter(i => i >= 0) : undefined;
+      view.button(plan ? 'Run plan' : 'Allow', () => {
+        const hunks = chosen();
+        if (hunks && !hunks.length) answer({ allow: false, reason: reason.value });
+        else answer({ allow: true, hunks });
+      }, true);
+      if (request.canAlways) view.button('Always allow', () => answer({ allow: true, always: true }));
+      view.button(plan ? 'Keep planning' : 'Reject', () => answer({ allow: false, reason: reason.value }));
+      if (plan) view.button('Open in editor', () => send('openText', { tab: tab.id, name: 'plan.md', text: request.input.plan || '' }));
+    }
+    tab.cards.set(request.id, view.show());
+    renderTabs();
+    if (tab === current) card.scrollIntoView({ block: 'nearest' });
+  }
+
+  function addRewind(tab, m) {
+    const result = m.result || {};
+    if (!m.dryRun) { note(tab, '↶ File changes undone.'); return; }
+    if (!result.canRewind || !(result.filesChanged || []).length) {
+      note(tab, result.error || 'There are no file changes to undo since that message.');
+      return;
+    }
+    const view = addCard(tab, `Undo the changes in ${result.filesChanged.length} file(s)?  +${result.insertions || 0} −${result.deletions || 0}`);
+    for (const file of result.filesChanged) view.card.appendChild(el('div', '', file));
+    view.card.appendChild(el('small', '', 'Only includes Claude\'s edits, not changes made by commands.'));
+    view.button('Undo', () => { view.card.remove(); send('rewind', { tab: tab.id, messageId: m.messageId, dryRun: false }); }, true);
+    view.button('Cancel', () => view.card.remove());
+    view.show().scrollIntoView({ block: 'nearest' });
+  }
+
+  // ---------- compilación, excepciones y configuración ----------
+  function addBuildResult(tab, result) {
+    if (result.succeeded) { note(tab, '✓ Build succeeded.'); return; }
+    const view = addCard(tab, `Build failed (${result.failedProjects} project(s))`);
+    view.card.appendChild(el('pre', '', (result.errors || []).slice(0, 15).join('\n') || result.outputTail || ''));
+    view.button('Fix with Claude', () => { view.card.remove(); select(tab); run('Build the solution and fix all errors until it builds cleanly.'); }, true);
+    view.button('Ignore', () => view.card.remove());
+    view.show();
+  }
+  function addException() {
+    const tab = current;
+    tab.log.querySelector('.exception')?.remove();
+    const view = addCard(tab, 'The debugger stopped on an exception');
+    view.card.classList.add('exception');
+    view.button('Analyze with Claude', () => {
+      view.card.remove();
+      run('Use debugState to see the exception and stack, find the cause and propose a fix.');
+    }, true);
+    view.button('Ignore', () => view.card.remove());
+    view.show();
+  }
+  function showSkills(tab, items) {
+    const view = addCard(tab, 'Skills, agents and commands');
+    if (!items.length) view.card.appendChild(el('div', '', 'None of your own yet. They live in .claude/skills, agents and commands.'));
+    for (const item of items) {
+      const row = el('div'), link = el('a', '', item.name);
+      link.onclick = () => send('openFile', { path: item.path, line: 0 });
+      row.append(link, el('small', '', item.kind + ' · ' + item.scope));
+      view.card.appendChild(row);
+    }
+    view.button('Close', () => view.card.remove());
+    view.show();
+  }
+  function showPending(files) {
+    const box = $('pending');
+    box.textContent = '';
+    box.hidden = !files.length;
+    if (!files.length) return;
+    const head = el('div', 'row');
+    head.append(el('span', '', `${files.length} file(s) to review`),
+      button('Keep all', () => send('review', { action: 'keep' })),
+      button('Undo all', () => send('review', { action: 'undo' })));
+    box.appendChild(head);
+    for (const file of files) {
+      const row = el('div', 'row'), name = el('span'), link = el('a', '', file.name);
+      link.title = file.path;
+      link.onclick = () => send('openFile', { path: file.path, line: 0 });
+      name.append(link, el('span', 'add', ' +' + file.added), el('span', 'del', ' −' + file.removed));
+      row.append(name,
+        button('✓', () => send('review', { action: 'keep', path: file.path }), '', 'Keep'),
+        button('✗', () => send('review', { action: 'undo', path: file.path }), '', 'Undo'));
+      box.appendChild(row);
+    }
+  }
+  function showMcp(tab, status) {
+    tab.log.querySelector('.mcp')?.remove();
+    const servers = status?.mcpServers || [];
+    const view = addCard(tab, 'MCP servers');
+    if (!servers.length) view.card.appendChild(el('div', '', 'No servers (or the folder is not trusted yet).'));
+    view.card.classList.add('mcp');
+    for (const s of servers) {
+      const count = s.tools ? ` · ${s.tools.length} tools` : '';
+      const row = el('div', 'row'), off = s.status === 'disabled';
+      row.append(el('span', '', `${s.status === 'connected' ? '●' : '○'} ${s.name} — ${s.status}${count}`));
+      if (s.name !== 'visualstudio') row.appendChild(button(off ? 'Enable' : 'Disable', () => send('mcpToggle', { tab: tab.id, name: s.name, enabled: off })));
+      view.card.appendChild(row);
+    }
+    view.button('Edit .mcp.json', () => send('config', { tab: tab.id, item: 'mcpFile' }));
+    view.button('Close', () => view.card.remove());
+    view.show();
+  }
+  function showPlugins(tab, output) {
+    let plugins = null;
+    try { plugins = JSON.parse(output); } catch { /* el CLI devolvió texto */ }
+    tab.log.querySelector('.plugins')?.remove();
+    const view = addCard(tab, 'Plugins');
+    view.card.classList.add('plugins');
+    if (!Array.isArray(plugins)) view.card.appendChild(el('pre', '', output || 'No response.'));
+    else if (!plugins.length) view.card.appendChild(el('div', '', 'No plugins installed.'));
+    else for (const p of plugins) {
+      const row = el('div', 'row');
+      row.append(el('span', '', `${p.id || p.name} ${p.version || ''}`),
+        button(p.enabled ? 'Disable' : 'Enable', () => send('plugin', { tab: tab.id, name: p.id || p.name, enable: !p.enabled })));
+      view.card.appendChild(row);
+    }
+    view.card.appendChild(el('small', '', 'To install: use Terminal and run /plugin.'));
+    view.button('Close', () => view.card.remove());
+    view.show();
+  }
+
+  // ---------- pestañas ----------
+  function newTab(options = {}) {
+    const tab = {
+      id: options.id || 't' + Date.now() + '_' + (++nextTab), title: options.title || 'New', log: el('div', 'log'),
+      mode: options.mode || defaults.mode, model: options.model ?? defaults.model, effort: options.effort || '',
+      tools: new Map(), cards: new Map(), streamed: new Set(), stream: null, streamingId: null, busy: false, draft: '',
+      queue: [], held: false, sent: [], recall: -1, turn: null, used: 0, window: 200000, limit: ''
+    };
+    tabs.set(tab.id, tab);
+    logs.appendChild(tab.log);
+    select(tab);
+    if (options.open !== false) send('open', { tab: tab.id });
+    return tab;
+  }
+  function select(tab) {
+    if (current) current.draft = input.value;
+    current = tab;
+    for (const other of tabs.values()) other.log.hidden = other !== tab;
+    input.value = tab.draft;
+    $('mode').value = tab.mode;
+    $('model').value = tab.model;
+    $('effort').value = tab.effort;
+    hideSuggestions();
+    showStatus();
+    showQueue();
+    showMeter();
+    renderTabs();
+  }
+  function closeTab(tab) {
+    send('close', { tab: tab.id });
+    const index = [...tabs.keys()].indexOf(tab.id);
+    tabs.delete(tab.id);
+    tab.log.remove();
+    if (tab !== current) { renderTabs(); return; }
+    current = null;
+    const rest = [...tabs.values()];
+    if (rest.length) select(rest[Math.max(0, index - 1)]);
+    else newTab();
+  }
+  function setTitle(tab, text) {
+    if (tab.title !== 'New') return;
+    tab.title = text.length > 24 ? text.slice(0, 24) + '…' : text;
+    send('title', { tab: tab.id, title: tab.title });
+    renderTabs();
+  }
+  function renameTab(tab, holder) {
+    const box = el('input');
+    box.value = tab.title;
+    const done = () => {
+      if (box.value.trim()) { tab.title = box.value.trim(); send('title', { tab: tab.id, title: tab.title }); }
+      renderTabs();
+    };
+    box.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') done(); if (e.key === 'Escape') renderTabs(); };
+    box.onblur = done;
+    box.onclick = e => e.stopPropagation();
+    holder.replaceChildren(box);
+    box.select();
+  }
+  function renderTabs() {
+    const bar = $('tabs');
+    bar.textContent = '';
+    for (const tab of tabs.values()) {
+      const node = el('button', tab === current ? 'active' : '');
+      const flag = tab.cards.size ? '❗' : tab.busy ? '●' : '';
+      if (flag) node.appendChild(el('span', 'flag', flag));
+      node.append(tab.title);
+      const close = el('span', '', '×');
+      close.title = 'Close';
+      close.onclick = e => { e.stopPropagation(); closeTab(tab); };
+      node.appendChild(close);
+      node.onclick = () => { if (tab !== current) select(tab); };
+      node.ondblclick = () => renameTab(tab, node);
+      node.title = 'Double-click to rename';
+      bar.appendChild(node);
+    }
+    bar.appendChild(button('+', () => newTab(), '', 'New conversation'));
+  }
+
+  // ---------- entrada y cola ----------
+  function showStatus() {
+    const busy = !!current?.busy;
+    $('send').textContent = !busy ? 'Send' : input.value.trim() || images.length ? 'Queue' : 'Stop';
+    $('status').hidden = !busy;
+    $('status').textContent = 'Claude is working…  (Esc to stop; what you send is queued)';
+  }
+  function setBusy(tab, value) {
+    tab.busy = value;
+    if (tab === current) showStatus();
+    renderTabs();
+  }
+  function showQueue() {
+    const box = $('queue');
+    box.textContent = '';
+    const tab = current;
+    for (const item of tab?.queue || []) {
+      const row = el('div', 'row');
+      row.append(el('span', '', '⏳ ' + (item.text || 'Image').split('\n')[0]));
+      if (tab.busy) row.appendChild(button('Send now', () => steer(tab, item), '', 'Send it now to steer what Claude is doing'));
+      row.append(button('×', () => { tab.queue.splice(tab.queue.indexOf(item), 1); showQueue(); }, '', 'Remove from queue'));
+      box.appendChild(row);
+    }
+    if (tab?.held && tab.queue.length && !tab.busy) box.appendChild(button('Send queue', () => { tab.held = false; sendQueued(tab); }));
+    box.hidden = !box.childElementCount;
+  }
+  function sendQueued(tab) {
+    const next = tab.queue.shift();
+    if (next) ask(tab, next.text, next.images, next.includeContext, next.voice);
+    if (tab === current) showQueue();
+  }
+  function ask(tab, text, attached, includeContext, voice) {
+    const messageId = crypto.randomUUID();
+    setTitle(tab, text || 'Image');
+    userMessage(tab, text + (attached.length ? `\n[${attached.length} image(s)]` : ''), messageId);
+    if (text) tab.sent.push(text);
+    tab.recall = -1;
+    tab.held = false;
+    tab.turn = { files: new Map(), pending: new Map() };
+    tab.log.scrollTop = tab.log.scrollHeight;
+    send('send', { tab: tab.id, text, images: attached, includeContext, messageId, voice: !!voice });
+    setBusy(tab, true);
+  }
+  /** Envía un mensaje en cola sin esperar a que termine el turno en curso. */
+  function steer(tab, item) {
+    tab.queue.splice(tab.queue.indexOf(item), 1);
+    const messageId = crypto.randomUUID();
+    userMessage(tab, item.text, messageId);
+    if (item.text) tab.sent.push(item.text);
+    send('send', { tab: tab.id, text: item.text, images: item.images, includeContext: item.includeContext, messageId });
+    showQueue();
+  }
+  function stop() {
+    current.held = true;
+    send('stop', { tab: current.id });
+    showQueue();
+  }
+  function submit() {
+    const text = input.value.trim();
+    if (!text && !images.length) return;
+    input.value = '';
+    hideSuggestions();
+    if (text === '/clear') { const old = current; newTab(); closeTab(old); return; }
+    if (text === '/resume') { send('listSessions'); return; }
+    const attached = images;
+    images = [];
+    $('attachments').textContent = '';
+    if (current.busy) {
+      current.queue.push({ text, images: attached, includeContext: $('includeContext').checked });
+      showQueue();
+      showStatus();
+    } else ask(current, text, attached, $('includeContext').checked);
+  }
+
+  // ---------- autocompletado de @ y / ----------
+  function hideSuggestions() { suggestions.hidden = true; choices = []; }
+  function showSuggestions(list) {
+    choices = list; active = 0;
+    suggestions.textContent = '';
+    list.forEach((choice, i) => {
+      const row = el('div', i === 0 ? 'active' : '', choice.label);
+      if (choice.detail) row.appendChild(el('small', '', choice.detail));
+      row.onmousedown = e => { e.preventDefault(); apply(i); };
+      suggestions.appendChild(row);
+    });
+    suggestions.hidden = !list.length;
+  }
+  function apply(index) {
+    const choice = choices[index];
+    if (!choice) return;
+    const before = input.value.slice(0, input.selectionStart), after = input.value.slice(input.selectionStart);
+    const replaced = before.replace(choice.pattern, (m, lead) => lead + choice.insert + ' ');
+    input.value = replaced + after;
+    input.selectionStart = input.selectionEnd = replaced.length;
+    hideSuggestions();
+    input.focus();
+  }
+  function suggest() {
+    const before = input.value.slice(0, input.selectionStart);
+    const slash = before.match(/^\/([\w:-]*)$/), mention = before.match(/(^|\s)@([^\s@]*)$/), reference = before.match(/(^|\s)#([\w.]*)$/);
+    if (slash) {
+      showSuggestions(commands.filter(c => c.name.includes(slash[1])).slice(0, 30)
+        .map(c => ({ label: '/' + c.name, detail: (c.description || '').slice(0, 80), insert: '/' + c.name, pattern: /()\/[\w:-]*$/ })));
+    } else if (mention) {
+      send('searchFiles', { query: mention[2], seq: ++fileSeq });
+    } else if (reference) {
+      send('searchRefs', { query: reference[2], seq: ++fileSeq });
+    } else hideSuggestions();
+  }
+  /** Flechas arriba y abajo recorren lo enviado en esta conversación. */
+  function recall(step) {
+    const sent = current.sent;
+    if (!sent.length) return false;
+    let index = current.recall < 0 ? sent.length : current.recall;
+    index = Math.max(0, Math.min(sent.length, index + step));
+    current.recall = index === sent.length ? -1 : index;
+    input.value = sent[index] || '';
+    showStatus();
+    return true;
+  }
+
+  // ---------- adjuntos ----------
+  function addFile(file) {
+    const reader = new FileReader();
+    if (/^image\/(png|jpeg|gif|webp)$/.test(file.type)) {
+      reader.onload = () => {
+        const image = { mediaType: file.type, data: reader.result.split(',')[1] };
+        images.push(image);
+        const thumb = el('img');
+        thumb.src = reader.result;
+        thumb.title = 'Click to remove';
+        thumb.onclick = () => { images = images.filter(i => i !== image); thumb.remove(); };
+        $('attachments').appendChild(thumb);
+        showStatus();
+      };
+    } else {
+      if (file.size > 10 * 1024 * 1024) { note(current, file.name + ': larger than 10 MB.'); return; }
+      reader.onload = () => send('attach', { tab: current.id, name: file.name, data: reader.result.split(',')[1] || '' });
+    }
+    reader.readAsDataURL(file);
+  }
+
+  // ---------- menú ----------
+  function exportConversation() {
+    const parts = [...current.log.children].map(node => {
+      if (node.classList.contains('user')) return '## You\n\n' + node.dataset.source;
+      if (node.classList.contains('answer')) return '## Claude\n\n' + node.dataset.source;
+      if (node.classList.contains('tool')) return '> ' + node.querySelector('summary').textContent;
+      return null;
+    }).filter(Boolean);
+    send('openText', { tab: current.id, name: 'conversation.md', text: parts.join('\n\n') + '\n' });
+  }
+  function fork() {
+    const source = current;
+    const tab = newTab({ open: false, title: source.title + ' (2)', mode: source.mode, model: source.model });
+    send('fork', { tab: tab.id, from: source.id });
+  }
+  const config = item => () => send('config', { tab: current.id, item });
+  const menuItems = [
+    ['Duplicate conversation', fork],
+    ['New in a git worktree', () => { const tab = newTab({ open: false }); send('worktree', { tab: tab.id }); note(tab, 'The first message will create a worktree: this conversation will not touch your working copy.'); }],
+    ['Focus view (hide tools)', () => current.log.classList.toggle('focus')],
+    ['Bookmarked answers only', () => current.log.classList.toggle('marks')],
+    ['Export conversation', exportConversation],
+    null,
+    ['Build now (without Claude)', () => send('build', { tab: current.id })],
+    ['Review changes', () => run('Review the uncommitted changes (git diff) for bugs, risks and code that could be improved. Do not change anything.')],
+    ['Write PR description', () => run('Write the title and description of a pull request for the commits of this branch against the main branch. Do not create it.')],
+    ['Resolve merge conflicts', () => run('Find the merge conflicts (git status), resolve them keeping the intent of both sides, and build. Do not commit.')],
+    ['Solve a GitHub issue…', () => { input.value = 'Read GitHub issue number  with gh and solve it in a new branch. Do not push without asking me.'; input.focus(); const at = input.value.indexOf('number ') + 7; input.setSelectionRange(at, at); }],
+    ['Fix failing tests', () => run('Run the tests with runTests and fix the failing ones until they all pass.')],
+    null,
+    ['Voice settings…', () => send('voiceOpenSettings')],
+    ['MCP servers', config('mcp')],
+    ['Plugins', config('plugins')],
+    ['Skills, agents and commands', config('skills')],
+    ['Account', config('account')],
+    ['Sign in…', config('login')],
+    ['User settings (permissions, hooks)', config('userSettings')],
+    ['Project settings', config('projectSettings')],
+    ['Project CLAUDE.md', config('projectMemory')],
+    ['User CLAUDE.md', config('userMemory')],
+  ];
+  function toggleMenu() {
+    const menu = $('menu');
+    if (!menu.hidden) { menu.hidden = true; return; }
+    menu.textContent = '';
+    for (const item of menuItems) {
+      if (!item) { menu.appendChild(el('hr')); continue; }
+      const row = el('div', '', item[0]);
+      row.onclick = () => { menu.hidden = true; item[1](); };
+      menu.appendChild(row);
+    }
+    $('sessions').hidden = true;
+    menu.hidden = false;
+  }
+
+  // ---------- historial ----------
+  function renderSessions(filter) {
+    const list = $('sessionRows');
+    list.textContent = '';
+    const shown = sessionList.filter(s => s.title.toLowerCase().includes(filter.toLowerCase()));
+    if (!shown.length) list.appendChild(el('div', '', 'No saved conversations.'));
+    for (const s of shown) {
+      const row = el('div', 'row'), name = el('span', '', s.title);
+      name.appendChild(el('small', '', s.date));
+      row.onclick = () => resume(s);
+      row.append(name,
+        button('✎', e => {
+          e.stopPropagation();
+          const box = el('input');
+          box.value = s.title;
+          box.onclick = ev => ev.stopPropagation();
+          box.onkeydown = ev => {
+            if (ev.key === 'Enter' && box.value.trim()) send('renameSession', { id: s.id, name: box.value.trim() });
+            if (ev.key === 'Escape') { ev.stopPropagation(); renderSessions(filter); }
+          };
+          name.replaceChildren(box);
+          box.select();
+        }, '', 'Rename'),
+        button('🗄', e => { e.stopPropagation(); send('archiveSession', { id: s.id }); }, '', 'Archive (hide from the list)'));
+      list.appendChild(row);
+    }
+  }
+  function resume(session) {
+    $('sessions').hidden = true;
+    const tab = current.log.childElementCount || current.busy ? newTab() : current;
+    tab.title = 'New';
+    setTitle(tab, session.title);
+    send('resume', { tab: tab.id, id: session.id });
+  }
+
+  // ---------- eventos ----------
+  input.addEventListener('input', () => { current.recall = -1; suggest(); showStatus(); });
+  input.addEventListener('keydown', e => {
+    if (!suggestions.hidden) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        suggestions.children[active].classList.remove('active');
+        active = (active + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length;
+        suggestions.children[active].classList.add('active');
+        suggestions.children[active].scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      if (e.key === 'Tab' && !e.shiftKey || e.key === 'Enter') {
+        // Enter sobre un comando ya escrito entero lo envía.
+        if (e.key === 'Enter' && input.value === choices[active].insert) hideSuggestions();
+        else { e.preventDefault(); apply(active); return; }
+      }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hideSuggestions(); return; }
+    }
+    if (e.key === 'ArrowUp' && (!input.value || current.recall >= 0) && recall(-1)) { e.preventDefault(); return; }
+    if (e.key === 'ArrowDown' && current.recall >= 0 && recall(1)) { e.preventDefault(); return; }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+    if (e.key === 'Tab' && e.shiftKey) {
+      e.preventDefault();
+      const mode = $('mode');
+      mode.selectedIndex = (mode.selectedIndex + 1) % mode.options.length;
+      if (mode.value === 'bypassPermissions') mode.selectedIndex = 0; // nunca se activa con el atajo
+      current.mode = mode.value;
+      send('setMode', { tab: current.id, mode: mode.value });
+    }
+  });
+  input.addEventListener('paste', e => {
+    const files = [...e.clipboardData.files];
+    if (!files.length) return;
+    e.preventDefault();
+    files.forEach(addFile);
+  });
+  document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('drop', e => { e.preventDefault(); [...e.dataTransfer.files].forEach(addFile); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (!$('menu').hidden) $('menu').hidden = true;
+    else if (current?.busy) stop();
+  });
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#menu, #more')) $('menu').hidden = true;
+    const copy = e.target.closest('button.copy');
+    if (copy) {
+      navigator.clipboard.writeText(copy.nextElementSibling.textContent)
+        .then(() => { copy.textContent = '✓'; setTimeout(() => { copy.textContent = '⧉'; }, 1200); });
+      return;
+    }
+    const link = e.target.closest('a[data-href]');
+    if (!link) return;
+    const href = link.dataset.href;
+    if (/^https?:/i.test(href)) window.open(href);
+    else {
+      const [path, anchor] = href.split('#');
+      const line = /^L(\d+)/.exec(anchor || '') || /:(\d+)$/.exec(path);
+      send('openFile', { path: path.replace(/:\d+$/, ''), line: line ? Number(line[1]) : 0 });
+    }
+  });
+
+  $('send').onclick = () => { if (current.busy && !input.value.trim() && !images.length) stop(); else submit(); };
+  $('terminal').onclick = () => send('terminal', { tab: current.id });
+  $('history').onclick = () => { $('menu').hidden = true; if ($('sessions').hidden) send('listSessions'); else $('sessions').hidden = true; };
+  $('more').onclick = toggleMenu;
+  $('build').onclick = () => run('Build the solution and fix all errors until it builds cleanly.');
+  $('mic').onclick = () => { input.focus(); send('voice', { tab: current.id }); };
+  $('mic').oncontextmenu = e => { e.preventDefault(); send('voiceOpenSettings'); };
+
+  // ---------- voz ----------
+  let voice = null; // últimos ajustes recibidos
+  const saveVoice = () => send('voiceSet', {
+    interaction: $('voiceInteraction').value, model: $('voiceModel').value, language: $('voiceLanguage').value,
+    microphone: $('voiceMicrophone').value
+  });
+  const voiceFields = ['voiceInteraction', 'voiceModel', 'voiceLanguage', 'voiceMicrophone'];
+  for (const id of voiceFields) $(id).onchange = saveVoice;
+  $('voiceDownload').onclick = () => send(voice.downloading ? 'voiceCancel' : 'voiceDownload');
+  $('voiceDelete').onclick = () => send('voiceDelete');
+  $('voiceClose').onclick = () => { $('voice').hidden = true; };
+
+  function showVoiceSettings(m) {
+    voice = m;
+    if (m.open) $('voice').hidden = false;
+    const select = $('voiceModel');
+    select.textContent = '';
+    for (const model of m.models) {
+      select.add(new Option(`${model.label} · ${model.megabytes} MB${model.installed ? ' · downloaded' : ''}`, model.value));
+    }
+    select.value = m.model;
+    $('voiceInteraction').value = m.interaction;
+    $('voiceLanguage').value = m.language;
+    const mics = $('voiceMicrophone');
+    mics.textContent = '';
+    mics.add(new Option('Windows default', ''));
+    for (const name of m.microphones || []) mics.add(new Option(name, name));
+    if (m.microphone && !(m.microphones || []).includes(m.microphone)) mics.add(new Option(m.microphone + ' (not connected)', m.microphone));
+    mics.value = m.microphone || '';
+    const chosen = m.models.find(x => x.value === m.model);
+    const windows = m.interaction === 'WindowsDictation';
+    for (const node of document.querySelectorAll('#voice .whisper')) node.hidden = windows;
+    $('voiceDownload').hidden = windows || (chosen.installed && !m.downloading);
+    $('voiceDownload').textContent = m.downloading ? `Cancel (${m.percent}%)` : `Download (${chosen.megabytes} MB)`;
+    $('voiceDelete').hidden = windows || !chosen.installed || m.downloading;
+    for (const id of voiceFields) $(id).disabled = m.downloading;
+    $('voiceNote').textContent = m.message || (windows
+      ? 'Uses Windows voice typing (Win+H) in the input box.'
+      : 'Speech is transcribed on this computer. The model comes from huggingface.co. Permissions are never approved by voice.');
+  }
+
+  const voiceStates = {
+    opening: '… Opening the microphone',
+    listening: '🎤 Listening… (press again to send)', wake: '🎤 Say “Claude, …” (press again to turn off)',
+    transcribing: '… Transcribing', speaking: '🔊 Speaking (press the microphone to interrupt)'
+  };
+  function showVoiceState(state) {
+    $('voiceStatus').textContent = voiceStates[state] || '';
+    $('voiceStatus').hidden = !voiceStates[state];
+    $('mic').classList.toggle('on', !!voiceStates[state]);
+  }
+
+  /** Lo dictado va a la pestaña activa; si está ocupada, a la cola. */
+  function sayToClaude(text) {
+    const tab = current;
+    const includeContext = $('includeContext').checked;
+    send('voiceSent', { tab: tab.id });
+    if (tab.busy) {
+      tab.queue.push({ text, images: [], includeContext, voice: true });
+      showQueue();
+      showStatus();
+    } else ask(tab, text, [], includeContext, true);
+  }
+  $('attach').onclick = () => $('file').click();
+  $('file').onchange = e => { [...e.target.files].forEach(addFile); e.target.value = ''; };
+  $('meter').onclick = () => { if (!current.busy) ask(current, '/context', [], false); };
+  $('sessionSearch').oninput = e => renderSessions(e.target.value);
+  $('mode').onchange = e => { current.mode = e.target.value; send('setMode', { tab: current.id, mode: current.mode }); };
+  $('model').onchange = e => { current.model = e.target.value; send('setModel', { tab: current.id, model: current.model }); };
+  $('effort').onchange = e => { current.effort = e.target.value; send('setEffort', { tab: current.id, effort: current.effort }); };
+
+  /** Petición lanzada desde un botón o un menú; si la pestaña está ocupada usa otra. */
+  function run(text) {
+    if (current.busy) newTab();
+    ask(current, text, [], true);
+  }
+
+  // ---------- mensajes del plugin ----------
+  function addOption(select, value, label) {
+    if (![...select.options].some(o => o.value === value)) select.add(new Option(label, value));
+  }
+  const handlers = {
+    cli: (m, tab) => onCli(tab, m.message, m.history),
+    permission: (m, tab) => addPermission(tab, m),
+    permissionResolved: (m, tab) => { tab.cards.get(m.id)?.remove(); tab.cards.delete(m.id); renderTabs(); },
+    rewind: (m, tab) => addRewind(tab, m),
+    busy: (m, tab) => {
+      setBusy(tab, m.busy);
+      if (!m.busy) { tab.held = true; if (tab === current) showQueue(); }
+    },
+    error: (m, tab) => append(tab || current, el('div', 'msg error', m.text)),
+    info: (m, tab) => note(tab || current, m.text),
+    buildResult: (m, tab) => addBuildResult(tab, m.result),
+    exception: () => current && addException(),
+    mcp: (m, tab) => showMcp(tab, m.status),
+    plugins: (m, tab) => showPlugins(tab, m.output),
+    skills: (m, tab) => showSkills(tab, m.items),
+    pending: m => showPending(m.files),
+    references: m => {
+      if (m.seq !== fileSeq) return;
+      showSuggestions(m.items.map(i => ({ label: i.label, detail: i.detail, insert: i.insert, pattern: /(^|\s)#[\w.]*$/ })));
+    },
+    prompt: m => run(m.text),
+    voiceSettings: m => showVoiceSettings(m),
+    voiceProgress: m => {
+      if (!voice) return;
+      voice.percent = m.percent;
+      $('voiceDownload').textContent = `Cancel (${m.percent}%)`;
+    },
+    voiceState: m => showVoiceState(m.state),
+    voiceInput: m => current && sayToClaude(m.text),
+    voiceNotice: m => current && note(current, m.text),
+    voiceStop: () => current?.busy && stop(),
+    workspace: () => {
+      for (const tab of tabs.values()) tab.log.remove();
+      tabs.clear();
+      current = null;
+      $('sessions').hidden = true;
+    },
+    restore: m => {
+      for (const saved of m.tabs || []) newTab(Object.assign({ open: false }, saved, { title: saved.title || 'Conversation' }));
+      if (!current) newTab();
+    },
+    insert: m => {
+      const at = input.selectionStart;
+      input.value = input.value.slice(0, at) + m.text + input.value.slice(at);
+      input.selectionStart = input.selectionEnd = at + m.text.length;
+      input.focus();
+    },
+    settings: m => {
+      defaults = { mode: m.mode || 'default', model: m.model || '' };
+      allowBypass = !!m.allowBypass;
+      const bypass = [...$('mode').options].find(o => o.value === 'bypassPermissions');
+      if (allowBypass) addOption($('mode'), 'bypassPermissions', 'Bypass permissions (dangerous)');
+      else bypass?.remove();
+      if (defaults.model) addOption($('model'), defaults.model, defaults.model);
+      $('title').textContent = m.folder ? m.folder.split('\\').pop() : 'Open a solution or folder';
+    },
+    capabilities: m => {
+      commands = [...(m.commands || []), { name: 'clear', description: 'New conversation' }, { name: 'resume', description: 'Resume a conversation' }];
+      const select = $('model');
+      select.length = 1;
+      for (const model of m.models || []) if (model.value !== 'default') addOption(select, model.value, model.displayName);
+      if (current.model) addOption(select, current.model, current.model);
+      select.value = current.model;
+    },
+    sessions: m => {
+      sessionList = m.sessions;
+      $('sessions').hidden = false;
+      renderSessions($('sessionSearch').value);
+    },
+    files: m => {
+      if (m.seq !== fileSeq) return;
+      showSuggestions(m.files.map(f => ({
+        label: f.split('/').pop(), detail: f,
+        insert: '@' + (f.includes(' ') ? '"' + f + '"' : f), pattern: /(^|\s)@[^\s@]*$/
+      })));
+    },
+    selection: m => { $('selection').textContent = m.lines ? `${m.file} (${m.lines} lines)` : m.file; },
+    theme: m => { for (const key of ['bg', 'fg', 'border', 'input', 'muted']) document.documentElement.style.setProperty('--' + key, m[key]); }
+  };
+  function receive(data) {
+    const tab = data.tab ? tabs.get(data.tab) : null;
+    // capabilities vale para todas las pestañas; el resto con destino se ignora si se cerró.
+    if (data.tab && !tab && data.type !== 'capabilities') return;
+    handlers[data.type]?.(data, tab);
+  }
+  if (host) host.addEventListener('message', e => receive(e.data));
+  else { window.claudeTest = receive; window.claudeSent = []; } // vista previa fuera de Visual Studio
+  send('ready');
+})();
