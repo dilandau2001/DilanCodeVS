@@ -30,6 +30,8 @@ Requirements: Claude Code CLI signed in, and the WebView2 Runtime (included in W
 | Add files and projects to the chat, explain, review, test them | Solution Explorer > Claude, or drop them on the strip under the panel |
 | Talk to Claude by voice | `Ctrl+Shift+Alt+V` or the 🎤 button (right-click it for voice settings) |
 | CLI in a docked terminal connected to the IDE | Tools > Claude Code in Terminal (click inside it to type) |
+| Next / previous change to review | `Ctrl+Shift+Alt+J` / `Ctrl+Shift+Alt+K` |
+| Another chat window | Tools > Claude: New Chat Window |
 
 ## Voice
 
@@ -64,6 +66,12 @@ Anything Claude changes (chat, light bulb, inline chat, next edit) is marked: ne
 - Permission mode, model and effort per tab. `Shift+Tab` cycles the mode, `Esc` stops.
 - Permission cards with a risk level; multi-block edits can be accepted block by block.
 - Per-turn change summary, context usage, plan limit warnings, subagent activity, ↶ to rewind.
+- Code blocks: insert in the editor, ask to apply, copy. Copy a whole answer.
+- `/btw question` asks on the side without interrupting. Suggested next request (`Tab`), off by default.
+- The current request stays pinned while scrolling; token estimate for long messages.
+- `⋯` > Usage and limits, Agents and background tasks (with Stop), My prompts, Claude Code settings (output style, permission rules, hooks, memory), Panel preferences (send key, thinking, text size), Remote Control, pull requests on GitHub or Azure DevOps, update and diagnose the CLI.
+- Skills, agents, commands and rules: install from a folder or `.zip`, disable, remove (moved to a backup).
+- Group conversations and auto-archive old ones.
 - `⋯` menu: duplicate, own git worktree, focus view, bookmarks, export, PR description, conflicts, GitHub issues, MCP servers, plugins, skills and agents, account, settings and `CLAUDE.md`.
 
 ## Cost
@@ -81,23 +89,27 @@ The interface and the prompts sent by menus are in English. If you want answers 
 | Tests | `listTests`, `runTests` (can repeat to catch flaky tests), `debugTest` |
 | Debugger | `debugStart`, `debugControl`, `debugState`, `debugThreads`, `debugProcesses`, `debugAttach`, `setBreakpoint` (conditional, when-changed, tracepoint), `breakOnException`, `evaluateExpression` |
 | Performance and crashes | `profileSample`, `openDump` |
+| Coverage and refactoring | `testCoverage`, `renameSymbol`, `formatDocument`, `addFileToProject` |
+| The app being debugged | `uiTree`, `uiAction` (UI Automation) |
 | Observation and results | `readOutput`, `captureWindow`, `reportFindings`, `setClipboard` |
 
 Read-only tools do not ask. The first time Claude runs in a folder you are asked to confirm that you trust it.
 
 ## Options (Tools > Options > Claude Code)
 
-External terminal, protect secrets (on), restore tabs, taskbar notifications, build after a turn with changes, `git pull` before the first message, offer help on exceptions, automatic suggestions, bypass permissions and API key (off).
+Suggest the next request, sound, shell commands in the Output window, run tests or a command after a turn, archive after days, another account folder (`CLAUDE_CONFIG_DIR`), Claude in Chrome, external terminal, protect secrets (on), restore tabs, taskbar notifications, build after a turn with changes, `git pull` before the first message, offer help on exceptions, automatic suggestions, bypass permissions and API key (off).
 
 ## What it does not do
 
 - Copilot-like completions: suggestions are slower because each goes through the CLI. "Next edit" is on demand and limited to the current file.
 - Buttons inside the Visual Studio exception popup (it does not accept third-party buttons).
 - Test Explorer buttons act on all failing tests, not on the selected one.
-- Managed data breakpoints, decompilation and test coverage. `profileSample` is a coarse sampler, not the Visual Studio profiler.
+- Managed data breakpoints and decompilation. `profileSample` is a coarse sampler, not the Visual Studio profiler.
+- Math formulas are shown as plain text.
+- Fast mode (billed as extra usage) and paid providers are deliberately not offered.
 - `openDump` only opens the dump; you start debugging it from its summary page.
 - Voice needs an x64 CPU with AVX, and transcribes on the CPU only.
-- Other agents (Codex, Cursor…), more UI languages, Remote Control, Chrome or Claude Design from the panel.
+- Other agents (Codex, Cursor…), more UI languages or Claude Design from the panel.
 - `debugTest` needs SDK-style projects without Microsoft.Testing.Platform.
 - In a worktree session, Visual Studio's build, tests and debugger still act on your main checkout.
 
@@ -110,6 +122,8 @@ Verified in Visual Studio Professional 2026 without calling the model: agent too
 Verified with automated tests and a fake CLI (`tests/FakeClaude`): snapshot before each edit, quick-fix protocol, review logic, pseudo console.
 
 Voice: the transcription helper was verified with synthesized English audio, and the settings panel inside Visual Studio. Recording from a microphone, spoken replies, the in-panel model download and Spanish recognition are not verified.
+
+Added in 0.8.0. Verified in Visual Studio without the model: `renameSymbol`, `testCoverage`, opening a second chat window. Verified only by tests, a browser preview of the panel or control requests to the real CLI: the new panel features. Not verified: side questions, prompt suggestions, Remote Control, Claude in Chrome, change navigation, after-turn actions, `formatDocument` on a file that needs changes, `addFileToProject`, `uiTree` and `uiAction` against a running app.
 
 **Not verified**: a conversation with real edits, light bulb fix, inline chat, suggestions and next edit, clicking the new menu buttons, drag and drop, `#` references, `debugAttach`, `openDump`, dictation.
 

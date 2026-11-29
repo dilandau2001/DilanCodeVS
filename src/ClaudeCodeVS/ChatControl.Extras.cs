@@ -29,13 +29,9 @@ namespace ClaudeCodeVS
                     case "stop_task":
                         break;
                     case "set_output_style":
-                        // La página solo puede cambiar este ajuste, no cualquiera.
-                        request = "update_settings";
-                        arguments = new JObject
-                        {
-                            ["source"] = "userSettings",
-                            ["settings"] = new JObject { ["outputStyle"] = (string)arguments?["style"] },
-                        };
+                        // La página solo puede cambiar este ajuste, no cualquiera. Vale para esta conversación.
+                        request = "apply_flag_settings";
+                        arguments = new JObject { ["settings"] = new JObject { ["outputStyle"] = (string)arguments?["style"] } };
                         break;
                     default:
                         throw new InvalidOperationException("Request not allowed: " + request);

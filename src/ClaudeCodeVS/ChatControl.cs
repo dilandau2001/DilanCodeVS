@@ -184,6 +184,7 @@ namespace ClaudeCodeVS
                 model = options.Model,
                 folder = _package.Host.WorkspaceFolder,
                 allowBypass = options.AllowBypassPermissions,
+                cliMissing = ClaudeLocator.Find(options.ClaudePath) == null,
             });
         }
 

@@ -274,6 +274,10 @@ namespace ClaudeCodeVS
                 case "login":
                     await OpenCliTerminalAsync("auth login");
                     break;
+                case "update":
+                case "doctor":
+                    await OpenCliTerminalAsync(item);
+                    break;
             }
         }
 

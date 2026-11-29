@@ -31,14 +31,15 @@ namespace ClaudeCodeVS
 
         private async System.Threading.Tasks.Task<JToken> RenameAsync(string name, string containingType, string newName, CancellationToken ct)
         {
-            await System.Threading.Tasks.TaskScheduler.Default;
-            var symbols = await SelectAsync(name, containingType, ct);
-            if (symbols.Count == 0) throw new ArgumentException("Symbol not found: " + name);
-            if (symbols.Count > 1)
-                throw new ArgumentException("Ambiguous; pass containingType. Matches: " + string.Join(", ", symbols.Select(s => s.ToDisplayString())));
-            var solution = _workspace.CurrentSolution;
-            var renamed = await Renamer.RenameSymbolAsync(solution, symbols[0], new SymbolRenameOptions(), newName, ct);
-            return await ApplyAsync(solution, renamed, ct);
+            return await ApplyAsync(async solution =>
+            {
+                // El símbolo se busca en la misma instantánea que se va a modificar.
+                var symbols = await SelectAsync(name, containingType, ct);
+                if (symbols.Count == 0) throw new ArgumentException("Symbol not found: " + name);
+                if (symbols.Count > 1)
+                    throw new ArgumentException("Ambiguous; pass containingType. Matches: " + string.Join(", ", symbols.Select(s => s.ToDisplayString())));
+                return await Renamer.RenameSymbolAsync(solution, symbols[0], new SymbolRenameOptions(), newName, ct);
+            }, ct);
         }
 
         private async System.Threading.Tasks.Task<JToken> FormatAsync(string filePath, CancellationToken ct)
@@ -46,16 +47,33 @@ namespace ClaudeCodeVS
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
             var path = Path.GetFullPath(Path.Combine(_host.WorkspaceFolder ?? "", filePath));
             await System.Threading.Tasks.TaskScheduler.Default;
-            var solution = _workspace.CurrentSolution;
-            var id = solution.GetDocumentIdsWithFilePath(path).FirstOrDefault()
-                ?? throw new ArgumentException("The file is not part of a C#/VB project: " + path);
-            var document = await Formatter.OrganizeImportsAsync(solution.GetDocument(id), ct);
-            document = await Formatter.FormatAsync(document, cancellationToken: ct);
-            return await ApplyAsync(solution, document.Project.Solution, ct);
+            return await ApplyAsync(async solution =>
+            {
+                var id = solution.GetDocumentIdsWithFilePath(path).FirstOrDefault()
+                    ?? throw new ArgumentException("The file is not part of a C#/VB project: " + path);
+                var document = await Formatter.OrganizeImportsAsync(solution.GetDocument(id), ct);
+                document = await Formatter.FormatAsync(document, cancellationToken: ct);
+                return document.Project.Solution;
+            }, ct);
         }
 
         /// <summary>Aplica los cambios dejándolos pendientes de revisar, como cualquier otra edición de Claude.</summary>
-        private async System.Threading.Tasks.Task<JToken> ApplyAsync(Solution before, Solution after, CancellationToken ct)
+        private async System.Threading.Tasks.Task<JToken> ApplyAsync(Func<Solution, System.Threading.Tasks.Task<Solution>> change, CancellationToken ct)
+        {
+            // Visual Studio puede actualizar la solución mientras se calcula (al cargar, al analizar): se reintenta.
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                await System.Threading.Tasks.TaskScheduler.Default;
+                var before = _workspace.CurrentSolution;
+                var paths = await TryApplyAsync(before, await change(before), ct);
+                if (paths != null) return new JObject { ["changedFiles"] = new JArray(paths) };
+                await System.Threading.Tasks.Task.Delay(1000, ct);
+            }
+            throw new InvalidOperationException("The solution keeps changing; try again in a moment.");
+        }
+
+        /// <returns>Los ficheros cambiados, o null si la solución ya no es la de partida.</returns>
+        private async System.Threading.Tasks.Task<List<string>> TryApplyAsync(Solution before, Solution after, CancellationToken ct)
         {
             var paths = after.GetChanges(before).GetProjectChanges()
                 .SelectMany(p => p.GetChangedDocuments())
@@ -65,11 +83,10 @@ namespace ClaudeCodeVS
                 .ToList();
             foreach (var path in paths) await ChangeReview.Instance.CaptureAsync(path);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
-            if (paths.Count > 0 && !_workspace.TryApplyChanges(after))
-                throw new InvalidOperationException("The solution changed meanwhile; try again.");
+            if (paths.Count > 0 && !_workspace.TryApplyChanges(after)) return null;
             _host.SaveAll();
             ChangeReview.Instance.Refresh();
-            return new JObject { ["changedFiles"] = new JArray(paths) };
+            return paths;
         }
 
         private async System.Threading.Tasks.Task<JToken> AddFileAsync(string projectName, string filePath)

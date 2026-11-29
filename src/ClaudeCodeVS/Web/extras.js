@@ -227,7 +227,7 @@
       for (const name of styles.length ? styles : [style]) select.add(new Option(name, name));
       select.value = style;
       select.onchange = () => control('set_output_style', { style: select.value }).then(
-        () => { style = select.value; note(tab, 'Output style: ' + style + '. It applies from the next conversation.'); }, failed(tab));
+        () => { style = select.value; note(tab, 'Output style for this conversation: ' + style); }, failed(tab));
 
       section(view, 'Permission rules');
       const rules = permissions.state?.rules || [];
@@ -326,6 +326,24 @@
     view.show();
   }
 
+  // ---------- primer arranque ----------
+  const settings = handlers.settings;
+  handlers.settings = m => {
+    settings(m);
+    if (!m.cliMissing) return;
+    setTimeout(() => {
+      const tab = current();
+      if (!tab) return;
+      const view = card(tab, 'setup', 'Claude Code is not installed');
+      view.card.appendChild(el('div', '', 'This extension drives the Claude Code CLI. Install it, sign in with your Claude account, then reopen the solution. ' +
+        'If it is installed somewhere else, set its path in the options.'));
+      const link = view.card.appendChild(el('a', '', 'Installation guide'));
+      link.onclick = () => window.open('https://code.claude.com/docs/en/setup');
+      view.button('Visual Studio options…', () => send('options'));
+      view.show();
+    });
+  };
+
   // ---------- menú ----------
   menuItems.push(
     null,
@@ -335,6 +353,8 @@
     ['Claude Code settings', showClaudeSettings],
     ['Panel preferences', showPrefs],
     ['Remote Control…', remoteControl],
+    ['Update Claude Code (terminal)', () => send('config', { tab: current().id, item: 'update' })],
+    ['Diagnose Claude Code (terminal)', () => send('config', { tab: current().id, item: 'doctor' })],
     ['Create pull request (GitHub)', () => ui.run('Create a pull request for this branch with gh. Show me the target branch, title and description and ask before pushing or creating it.')],
     ['Create pull request (Azure DevOps)', () => ui.run('Create a pull request for this branch with "az repos pr create". Show me the target branch, title and description and ask before pushing or creating it.')],
   );
