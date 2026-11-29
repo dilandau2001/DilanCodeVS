@@ -1,3 +1,6 @@
+using System;
+using System.IO;
+using System.Linq;
 using ClaudeCodeVS.Core.Cli;
 using Xunit;
 
@@ -5,6 +8,55 @@ namespace ClaudeCodeVS.Tests
 {
     public class ExtraTests
     {
+        [Fact]
+        public void Skills_and_rules_can_be_installed_disabled_and_removed()
+        {
+            var temp = Path.Combine(Path.GetTempPath(), "custom-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var source = Directory.CreateDirectory(Path.Combine(temp, "source", "review")).FullName;
+                File.WriteAllText(Path.Combine(source, "SKILL.md"), "x");
+                var home = Path.Combine(temp, "home");
+                Customizations.InstallSkill(source, home);
+                Directory.CreateDirectory(Path.Combine(home, "rules"));
+                File.WriteAllText(Path.Combine(home, "rules", "style.md"), "y");
+
+                var items = Customizations.List(home, null);
+                Assert.Equal(new[] { "review", "style" }, items.Select(i => i.Name));
+
+                Customizations.SetEnabled(items[0].Path, false);
+                var skill = Customizations.List(home, null)[0];
+                Assert.False(skill.Enabled);
+
+                var backup = Customizations.Remove(skill, Path.Combine(temp, "removed"));
+                Assert.True(File.Exists(Path.Combine(backup, "SKILL.md.off")));
+                Assert.Single(Customizations.List(home, null));
+                Assert.Throws<InvalidDataException>(() => Customizations.InstallSkill(Path.Combine(home, "rules"), home));
+            }
+            finally
+            {
+                Directory.Delete(temp, true);
+            }
+        }
+
+        [Fact]
+        public void Old_conversations_are_archived_unless_grouped()
+        {
+            var now = new DateTime(2026, 6, 30, 0, 0, 0, DateTimeKind.Utc);
+            var sessions = new[]
+            {
+                new SessionSummary { Id = "old", LastWriteUtc = now.AddDays(-20) },
+                new SessionSummary { Id = "kept", LastWriteUtc = now.AddDays(-20) },
+                new SessionSummary { Id = "new", LastWriteUtc = now },
+            };
+            var state = new PanelState();
+            state.Groups["kept"] = "Release";
+
+            Assert.True(state.ArchiveOld(sessions, 14, now));
+            Assert.Equal(new[] { "old" }, state.Archived);
+            Assert.False(new PanelState().ArchiveOld(sessions, 0, now));
+        }
+
         [Fact]
         public void Change_navigation_moves_across_files_and_wraps()
         {

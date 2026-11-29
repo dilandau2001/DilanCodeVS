@@ -196,6 +196,31 @@ namespace ClaudeCodeVS
                 case "options":
                     _package.ShowOptionPage(typeof(ClaudeOptions));
                     break;
+                case "customization":
+                    ChangeCustomization(tab, (string)message["action"], (string)message["path"]);
+                    break;
+                case "groupSession":
+                {
+                    if (folder == null) break;
+                    var state = State(folder);
+                    var group = ((string)message["group"])?.Trim();
+                    if (string.IsNullOrEmpty(group)) state.Groups.Remove((string)message["id"]);
+                    else state.Groups[(string)message["id"]] = group;
+                    TrySave(state, folder);
+                    ListSessions();
+                    break;
+                }
+                case "unarchiveAll":
+                {
+                    if (folder == null) break;
+                    var state = State(folder);
+                    state.Archived.Clear();
+                    // Lo antiguo que el usuario recupera no se vuelve a archivar solo.
+                    state.KeepOld = true;
+                    TrySave(state, folder);
+                    ListSessions();
+                    break;
+                }
             }
         }
 
@@ -241,7 +266,7 @@ namespace ClaudeCodeVS
                     PostTo(tab, "plugins", new { output = await RunCliAsync(tab, "plugin", "list", "--json") });
                     break;
                 case "skills":
-                    PostTo(tab, "skills", new { items = Skills(home, folder) });
+                    PostSkills(tab);
                     break;
                 case "account":
                     PostTo(tab, "info", new { text = await RunCliAsync(tab, "auth", "status") });
@@ -252,28 +277,67 @@ namespace ClaudeCodeVS
             }
         }
 
-        /// <summary>Skills, agentes y comandos propios del usuario y del proyecto.</summary>
-        private static IEnumerable<object> Skills(string home, string folder)
+        private static string ProjectClaude(string folder) => folder == null ? null : Path.Combine(folder, ".claude");
+
+        private void PostSkills(string tab)
         {
-            var roots = new List<(string scope, string path)> { ("user", home) };
-            if (folder != null) roots.Add(("project", Path.Combine(folder, ".claude")));
-            foreach (var (scope, root) in roots)
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var items = Customizations.List(ClaudeCodeVS.Core.Ide.IdeServer.ClaudeHome, ProjectClaude(_package.Host.WorkspaceFolder));
+            PostTo(tab, "skills", new
             {
-                var skills = Path.Combine(root, "skills");
-                if (Directory.Exists(skills))
-                    foreach (var directory in Directory.GetDirectories(skills))
-                    {
-                        var file = Path.Combine(directory, "SKILL.md");
-                        if (File.Exists(file)) yield return new { kind = "skill", scope, name = Path.GetFileName(directory), path = file };
-                    }
-                foreach (var kind in new[] { "agents", "commands" })
+                items = items.Select(i => new { kind = i.Kind, scope = i.Scope, name = i.Name, path = i.Path, enabled = i.Enabled }),
+            });
+        }
+
+        private void ChangeCustomization(string tab, string action, string path)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var home = ClaudeCodeVS.Core.Ide.IdeServer.ClaudeHome;
+            try
+            {
+                if (action == "installFolder" || action == "installZip")
                 {
-                    var directory = Path.Combine(root, kind);
-                    if (!Directory.Exists(directory)) continue;
-                    foreach (var file in Directory.GetFiles(directory, "*.md"))
-                        yield return new { kind = kind == "agents" ? "agent" : "command", scope, name = Path.GetFileNameWithoutExtension(file), path = file };
+                    var source = action == "installZip" ? PickZip() : PickFolder();
+                    if (source == null) return;
+                    // Una skill puede ejecutar órdenes: se pide confirmación antes de instalarla.
+                    if (System.Windows.MessageBox.Show($"Install the skill in\n{source}\nfor your user? Skills can run commands; install only ones you trust.",
+                            "Claude Code", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning, System.Windows.MessageBoxResult.No)
+                        != System.Windows.MessageBoxResult.Yes) return;
+                    Customizations.InstallSkill(source, home);
+                }
+                else
+                {
+                    // Solo rutas que la propia lista ha ofrecido.
+                    var item = Customizations.List(home, ProjectClaude(_package.Host.WorkspaceFolder)).FirstOrDefault(i => i.Path == path);
+                    if (item == null) return;
+                    if (action == "toggle") Customizations.SetEnabled(item.Path, !item.Enabled);
+                    else if (action == "remove")
+                    {
+                        if (System.Windows.MessageBox.Show($"Remove the {item.Kind} '{item.Name}'? It is moved to a backup folder.", "Claude Code",
+                                System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question, System.Windows.MessageBoxResult.No)
+                            != System.Windows.MessageBoxResult.Yes) return;
+                        var backup = Customizations.Remove(item, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClaudeCodeVS", "removed"));
+                        PostTo(tab, "info", new { text = "Moved to " + backup });
+                    }
                 }
             }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
+            {
+                PostTo(tab, "error", new { text = ex.Message });
+            }
+            PostSkills(tab);
+        }
+
+        private static string PickZip()
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Skill archive (*.zip)|*.zip" };
+            return dialog.ShowDialog() == true ? dialog.FileName : null;
+        }
+
+        private static string PickFolder()
+        {
+            using (var dialog = new System.Windows.Forms.FolderBrowserDialog { Description = "Folder that contains SKILL.md", ShowNewFolderButton = false })
+                return dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK ? dialog.SelectedPath : null;
         }
 
         private void OpenOrCreate(string path, string initial)

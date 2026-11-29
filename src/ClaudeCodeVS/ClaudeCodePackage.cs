@@ -319,6 +319,10 @@ namespace ClaudeCodeVS
         [Description("Empty: the Windows default. Easier to choose from the voice settings in the panel.")]
         public string VoiceMicrophone { get; set; } = "";
 
+        [Category("Panel"), DisplayName("Archive conversations after days")]
+        [Description("Hides conversations that have not been used for this many days, except grouped ones. 0: never.")]
+        public int ArchiveAfterDays { get; set; }
+
         [Category("Panel"), DisplayName("Sound when done or asking permission")]
         public bool PlaySound { get; set; }
 

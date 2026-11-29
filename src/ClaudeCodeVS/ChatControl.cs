@@ -358,10 +358,18 @@ namespace ClaudeCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var folder = _package.Host.WorkspaceFolder;
-            var sessions = folder == null ? new SessionSummary[0] : State(folder).Decorate(SessionHistory.List(folder, 200)).ToArray();
+            var state = folder == null ? new PanelState() : State(folder);
+            var all = folder == null ? new SessionSummary[0] : SessionHistory.List(folder, 200).ToArray();
+            var days = _package.Options.ArchiveAfterDays;
+            if (folder != null && state.ArchiveOld(all, days, DateTime.UtcNow)) TrySave(state, folder);
             Post("sessions", new
             {
-                sessions = sessions.Select(s => new { id = s.Id, title = s.Title, date = s.LastWriteUtc.ToLocalTime().ToString("g") }),
+                archived = state.Archived.Count,
+                sessions = state.Decorate(all).Select(s => new
+                {
+                    id = s.Id, title = s.Title, date = s.LastWriteUtc.ToLocalTime().ToString("g"),
+                    group = state.Groups.TryGetValue(s.Id, out var group) ? group : "",
+                }),
             });
         }
 

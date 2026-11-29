@@ -16,6 +16,7 @@
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.14.40265" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="4.14.0" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2094" PrivateAssets="all" />
+    <Reference Include="System.Windows.Forms" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" ExcludeAssets="runtime" />
     <ProjectReference Include="..\ClaudeCodeVS.Core\ClaudeCodeVS.Core.csproj" />
     <Reference Include="Microsoft.CSharp" />

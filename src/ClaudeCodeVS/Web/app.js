@@ -10,6 +10,7 @@
   let current = null, nextTab = 0, defaults = { mode: 'default', model: '' }, allowBypass = false;
   let commands = [], images = [], fileSeq = 0, choices = [], active = 0, sessionList = [];
   const submitHooks = [], selectHooks = [];
+  let archivedCount = 0;
 
   // ---------- utilidades ----------
   function el(tag, className, text) {
@@ -440,14 +441,24 @@
     view.show();
   }
   function showSkills(tab, items) {
-    const view = addCard(tab, 'Skills, agents and commands');
-    if (!items.length) view.card.appendChild(el('div', '', 'None of your own yet. They live in .claude/skills, agents and commands.'));
+    tab.log.querySelector('.skills')?.remove();
+    const view = addCard(tab, 'Skills, agents, commands and rules');
+    view.card.classList.add('skills');
+    const change = (action, path) => send('customization', { tab: tab.id, action, path });
+    if (!items.length) view.card.appendChild(el('div', '', 'None of your own yet. They live in .claude/skills, agents, commands and rules.'));
     for (const item of items) {
-      const row = el('div'), link = el('a', '', item.name);
+      const row = el('div', 'row'), name = el('span'), link = el('a', '', item.name);
+      const off = item.enabled === false;
       link.onclick = () => send('openFile', { path: item.path, line: 0 });
-      row.append(link, el('small', '', item.kind + ' · ' + item.scope));
+      name.append(link, el('small', '', item.kind + ' · ' + item.scope + (off ? ' · disabled' : '')));
+      row.append(name,
+        button(off ? 'Enable' : 'Disable', () => change('toggle', item.path)),
+        button('×', () => change('remove', item.path), '', 'Remove'));
       view.card.appendChild(row);
     }
+    view.card.appendChild(el('small', '', 'Changes apply to new conversations.'));
+    view.button('Install skill from folder…', () => change('installFolder'));
+    view.button('Install from .zip…', () => change('installZip'));
     view.button('Close', () => view.card.remove());
     view.show();
   }
@@ -763,7 +774,7 @@
     ['Voice settings…', () => send('voiceOpenSettings')],
     ['MCP servers', config('mcp')],
     ['Plugins', config('plugins')],
-    ['Skills, agents and commands', config('skills')],
+    ['Skills, agents, commands and rules', config('skills')],
     ['Account', config('account')],
     ['Sign in…', config('login')],
     ['User settings (permissions, hooks)', config('userSettings')],
@@ -789,9 +800,16 @@
   function renderSessions(filter) {
     const list = $('sessionRows');
     list.textContent = '';
-    const shown = sessionList.filter(s => s.title.toLowerCase().includes(filter.toLowerCase()));
+    const wanted = filter.toLowerCase();
+    const shown = sessionList.filter(s => (s.title + ' ' + (s.group || '')).toLowerCase().includes(wanted))
+      .sort((a, b) => !a.group - !b.group || String(a.group).localeCompare(String(b.group)));
     if (!shown.length) list.appendChild(el('div', '', 'No saved conversations.'));
+    let group = '';
     for (const s of shown) {
+      if ((s.group || '') !== group) {
+        group = s.group || '';
+        list.appendChild(el('strong', 'group', group || 'Other'));
+      }
       const row = el('div', 'row'), name = el('span', '', s.title);
       name.appendChild(el('small', '', s.date));
       row.onclick = () => resume(s);
@@ -808,9 +826,23 @@
           name.replaceChildren(box);
           box.select();
         }, '', 'Rename'),
+        button('🗀', e => {
+          e.stopPropagation();
+          const box = el('input');
+          box.value = s.group || '';
+          box.placeholder = 'Group name (empty: none)';
+          box.onclick = ev => ev.stopPropagation();
+          box.onkeydown = ev => {
+            if (ev.key === 'Enter') send('groupSession', { id: s.id, group: box.value });
+            if (ev.key === 'Escape') { ev.stopPropagation(); renderSessions(filter); }
+          };
+          name.replaceChildren(box);
+          box.focus();
+        }, '', 'Group'),
         button('🗄', e => { e.stopPropagation(); send('archiveSession', { id: s.id }); }, '', 'Archive (hide from the list)'));
       list.appendChild(row);
     }
+    if (archivedCount) list.appendChild(button(`Show ${archivedCount} archived`, () => send('unarchiveAll')));
   }
   function resume(session) {
     $('sessions').hidden = true;
@@ -1041,6 +1073,7 @@
     },
     sessions: m => {
       sessionList = m.sessions;
+      archivedCount = m.archived || 0;
       $('sessions').hidden = false;
       renderSessions($('sessionSearch').value);
     },

@@ -94,3 +94,5 @@ label.hunk { font-weight: 600; margin-top: 8px; }
 .bar div { height: 100%; background: var(--accent); }
 .bar div.high { background: #e05252; }
 .card .section { display: block; margin-top: 8px; }
+#sessionRows .group { display: block; padding: 6px 10px 2px; color: var(--muted); }
+#sessionRows > button { margin: 6px 10px; }

@@ -27,6 +27,19 @@ namespace ClaudeCodeVS.Core.Cli
         public List<SavedTab> Tabs { get; set; } = new List<SavedTab>();
         public Dictionary<string, string> Names { get; set; } = new Dictionary<string, string>();
         public HashSet<string> Archived { get; set; } = new HashSet<string>();
+        public Dictionary<string, string> Groups { get; set; } = new Dictionary<string, string>();
+        public bool KeepOld { get; set; }
+
+        /// <summary>Archiva lo que lleva <paramref name="days"/> días sin tocarse; lo agrupado se respeta.</summary>
+        public bool ArchiveOld(IEnumerable<SessionSummary> sessions, int days, DateTime nowUtc)
+        {
+            if (days <= 0 || KeepOld) return false;
+            var changed = false;
+            foreach (var session in sessions)
+                if (nowUtc - session.LastWriteUtc > TimeSpan.FromDays(days) && !Groups.ContainsKey(session.Id))
+                    changed |= Archived.Add(session.Id);
+            return changed;
+        }
 
         private static string PathFor(string folder, string root)
         {
