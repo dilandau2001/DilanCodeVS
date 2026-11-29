@@ -61,11 +61,13 @@ input[type=text], nav input { font: inherit; color: var(--fg); background: var(-
 #queue { color: var(--muted); margin-bottom: 6px; }
 #meter.warn { color: var(--accent); border-color: var(--accent); }
 .code { position: relative; }
-.code .copy { position: absolute; top: 4px; right: 4px; padding: 0 5px; opacity: 0; }
-.code:hover .copy { opacity: 1; }
+.codebar { position: absolute; top: 4px; right: 4px; display: flex; gap: 3px; opacity: 0; }
+.codebar button { padding: 0 5px; }
+.code:hover .codebar, .codebar:focus-within { opacity: 1; }
 .answer { position: relative; }
-.answer > .star { position: absolute; right: -6px; bottom: -2px; background: none; border: none; color: var(--muted); opacity: 0; padding: 0 3px; }
-.answer:hover > .star, .answer.starred > .star { opacity: 1; }
+.answer > .star, .answer > .copyAnswer { position: absolute; right: -6px; bottom: -2px; background: none; border: none; color: var(--muted); opacity: 0; padding: 0 3px; }
+.answer > .copyAnswer { right: 14px; }
+.answer:hover > .star, .answer:hover > .copyAnswer, .answer.starred > .star { opacity: 1; }
 .log.focus .tool, .log.focus .thinking, .log.focus .stats { display: none; }
 .log.marks > :not(.starred):not(.user):not(.card) { display: none; }
 .sub { color: var(--muted); padding-left: 10px; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -85,3 +87,10 @@ label.hunk { font-weight: 600; margin-top: 8px; }
 #voice label select { flex: 1; min-width: 0; }
 #voiceStatus { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
 #mic.on { outline: 2px solid #d97757; }
+#pinned { margin: 0; border: none; border-bottom: 1px solid var(--border); border-radius: 0; text-align: left; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+#logs.nothink .thinking { display: none; }
+#estimate { color: var(--muted); font-size: 11px; }
+.bar { height: 6px; background: var(--input); border-radius: 3px; margin: 2px 0 6px; overflow: hidden; }
+.bar div { height: 100%; background: var(--accent); }
+.bar div.high { background: #e05252; }
+.card .section { display: block; margin-top: 8px; }

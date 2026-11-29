@@ -95,6 +95,13 @@ namespace ClaudeCodeVS
             if (session != null) await session.McpToggleAsync(server, enabled);
         }
 
+        public async System.Threading.Tasks.Task<JObject> RequestAsync(string subtype, JObject arguments)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var session = EnsureSession() ?? throw new InvalidOperationException("Trust the folder to use Claude Code.");
+            return await session.RequestAsync(subtype, arguments);
+        }
+
         public async Task SetModeAsync(string mode)
         {
             Mode = mode;
@@ -177,6 +184,8 @@ namespace ClaudeCodeVS
                 AppendSystemPrompt = UseWorktree || WorkingDirectory != null ? AgentPrompt + WorktreePrompt : AgentPrompt,
                 AllowBypassPermissions = _package.Options.AllowBypassPermissions,
                 AllowApiKey = _package.Options.AllowApiKey,
+                PromptSuggestions = _package.Options.PromptSuggestions,
+                Chrome = _package.Options.ClaudeInChrome,
             });
             session.PermissionHandler = AskPermissionAsync;
             // Antes de cada edición se guarda el texto para poder revisarla en el editor.
@@ -224,7 +233,11 @@ namespace ClaudeCodeVS
             _package.Run(async () =>
             {
                 var info = await session.InitializeAsync();
-                _post("capabilities", new { commands = info["commands"], models = info["models"] });
+                _post("capabilities", new
+                {
+                    commands = info["commands"], models = info["models"],
+                    outputStyles = info["available_output_styles"], outputStyle = info["output_style"],
+                });
             });
             return session;
         }

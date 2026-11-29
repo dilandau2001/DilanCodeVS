@@ -187,6 +187,15 @@ namespace ClaudeCodeVS
                 case "build":
                     await BuildAfterEditsAsync(tab);
                     break;
+                case "control":
+                    await ControlRequestAsync(tab, message);
+                    break;
+                case "insertCode":
+                    InsertCode((string)message["text"]);
+                    break;
+                case "options":
+                    _package.ShowOptionPage(typeof(ClaudeOptions));
+                    break;
             }
         }
 

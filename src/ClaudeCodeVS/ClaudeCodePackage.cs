@@ -281,6 +281,14 @@ namespace ClaudeCodeVS
         [Description("Flashes Visual Studio in the taskbar when it is not in the foreground.")]
         public bool Notify { get; set; } = true;
 
+        [Category("Panel"), DisplayName("Suggest the next request")]
+        [Description("After each reply Claude Code proposes what to ask next (Tab accepts it). Uses some subscription quota.")]
+        public bool PromptSuggestions { get; set; }
+
+        [Category("Claude Code"), DisplayName("Claude in Chrome")]
+        [Description("Starts conversations connected to the Claude in Chrome extension.")]
+        public bool ClaudeInChrome { get; set; }
+
         [Category("Automation"), DisplayName("Build after a turn with changes")]
         [Description("Builds with Visual Studio without using quota and offers to fix failures.")]
         public bool BuildAfterEdits { get; set; }

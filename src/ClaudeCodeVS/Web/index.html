@@ -18,6 +18,7 @@
   <nav id="tabs"></nav>
   <div id="menu" hidden></div>
   <div id="sessions" hidden><input id="sessionSearch" type="text" placeholder="Search conversations…"><div id="sessionRows"></div></div>
+  <button id="pinned" title="Go to this message" hidden></button>
   <main id="logs"></main>
   <div id="status" hidden></div>
   <footer>
@@ -69,6 +70,8 @@
         <option value="max">Max</option>
       </select>
       <label id="context" title="Send the active file or selection"><input type="checkbox" id="includeContext" checked><span id="selection">No file</span></label>
+      <span id="estimate" hidden></span>
+      <button id="tasks" title="Agents and background tasks" hidden></button>
       <button id="meter" hidden></button>
       <button id="attach" title="Attach files (you can also drag them)">📎</button>
       <input id="file" type="file" multiple hidden>
@@ -77,5 +80,6 @@
     </div>
   </footer>
   <script src="app.js"></script>
+  <script src="extras.js"></script>
 </body>
 </html>

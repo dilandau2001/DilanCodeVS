@@ -40,6 +40,10 @@ namespace ClaudeCodeVS.Core.Cli
         public bool ProtectSecrets { get; set; }
         /// <summary>Carpeta fuera del proyecto a la que Claude puede acceder (adjuntos).</summary>
         public string AdditionalDirectory { get; set; }
+        /// <summary>Tras cada turno el CLI propone el siguiente mensaje (usa algo de cuota).</summary>
+        public bool PromptSuggestions { get; set; }
+        /// <summary>Conecta con Claude in Chrome.</summary>
+        public bool Chrome { get; set; }
     }
 
     public sealed class PermissionDecision
@@ -102,6 +106,8 @@ namespace ClaudeCodeVS.Core.Cli
             if (!string.IsNullOrEmpty(_options.Effort)) args.AddRange(new[] { "--effort", _options.Effort });
             if (_options.ForkSession && !string.IsNullOrEmpty(_options.ResumeSessionId)) args.Add("--fork-session");
             if (_options.Worktree) args.Add("--worktree");
+            if (_options.PromptSuggestions) args.AddRange(new[] { "--prompt-suggestions", "true" });
+            if (_options.Chrome) args.Add("--chrome");
             if (!string.IsNullOrEmpty(_options.AdditionalDirectory)) args.AddRange(new[] { "--add-dir", _options.AdditionalDirectory });
             var denied = new List<string>();
             if (_options.IdePort > 0)
@@ -181,13 +187,22 @@ namespace ClaudeCodeVS.Core.Cli
         public Task<JObject> SetModelAsync(string model) =>
             ControlAsync(new JObject { ["subtype"] = "set_model", ["model"] = string.IsNullOrEmpty(model) ? "default" : model });
 
-        private async Task<JObject> ControlAsync(JObject request)
+        /// <summary>Otra petición de control (side_question, get_usage, remote_control...).</summary>
+        public Task<JObject> RequestAsync(string subtype, JObject arguments = null)
+        {
+            var request = arguments == null ? new JObject() : (JObject)arguments.DeepClone();
+            request["subtype"] = subtype;
+            // Una pregunta aparte llama al modelo y puede tardar.
+            return ControlAsync(request, TimeSpan.FromMinutes(subtype == "side_question" ? 5 : 1));
+        }
+
+        private async Task<JObject> ControlAsync(JObject request, TimeSpan? timeout = null)
         {
             var id = "vs_" + Interlocked.Increment(ref _nextRequest);
             var completion = new TaskCompletionSource<JObject>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pending[id] = completion;
             await WriteAsync(new JObject { ["type"] = "control_request", ["request_id"] = id, ["request"] = request }).ConfigureAwait(false);
-            if (await Task.WhenAny(completion.Task, Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false) != completion.Task)
+            if (await Task.WhenAny(completion.Task, Task.Delay(timeout ?? TimeSpan.FromSeconds(60))).ConfigureAwait(false) != completion.Task)
             {
                 _pending.TryRemove(id, out _);
                 throw new TimeoutException("Claude Code did not answer " + (string)request["subtype"]);

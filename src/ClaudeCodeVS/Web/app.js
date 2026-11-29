@@ -9,6 +9,7 @@
   const tabs = new Map();       // una conversación por pestaña
   let current = null, nextTab = 0, defaults = { mode: 'default', model: '' }, allowBypass = false;
   let commands = [], images = [], fileSeq = 0, choices = [], active = 0, sessionList = [];
+  const submitHooks = [], selectHooks = [];
 
   // ---------- utilidades ----------
   function el(tag, className, text) {
@@ -55,7 +56,9 @@
         const code = [];
         for (i++; i < lines.length && !lines[i].startsWith('```'); i++) code.push(lines[i]);
         i++;
-        html += '<div class="code"><button class="copy" title="Copy">⧉</button><pre><code>' + escapeHtml(code.join('\n')) + '</code></pre></div>';
+        html += '<div class="code"><span class="codebar"><button class="insert" title="Insert in the editor (replaces the selection)">⤵</button>' +
+          '<button class="apply" title="Ask Claude to apply it">✓</button><button class="copy" title="Copy">⧉</button></span>' +
+          '<pre><code>' + escapeHtml(code.join('\n')) + '</code></pre></div>';
       } else if (/^#{1,6}\s/.test(line)) {
         const level = Math.min(line.match(/^#+/)[0].length + 1, 6);
         html += `<h${level}>${inline(line.replace(/^#+\s/, ''))}</h${level}>`;
@@ -90,6 +93,10 @@
   // ---------- mensajes ----------
   function addStar(node, source) {
     node.dataset.source = source;
+    node.dir = 'auto';
+    node.appendChild(button('⧉', e => {
+      navigator.clipboard.writeText(source).then(() => { e.target.textContent = '✓'; });
+    }, 'copyAnswer', 'Copy the whole answer'));
     node.appendChild(button('☆', e => {
       e.target.textContent = node.classList.toggle('starred') ? '★' : '☆';
     }, 'star', 'Bookmark answer'));
@@ -103,6 +110,7 @@
   function userMessage(tab, text, messageId) {
     const node = el('div', 'msg user', text);
     node.dataset.source = text;
+    node.dir = 'auto';
     if (messageId)
       node.prepend(button('↶', () => { if (!tab.busy) send('rewind', { tab: tab.id, messageId, dryRun: true }); }, '',
         'Undo the file changes made since this message'));
@@ -518,6 +526,7 @@
     showQueue();
     showMeter();
     renderTabs();
+    selectHooks.forEach(hook => hook(tab));
   }
   function closeTab(tab) {
     send('close', { tab: tab.id });
@@ -633,6 +642,7 @@
     hideSuggestions();
     if (text === '/clear') { const old = current; newTab(); closeTab(old); return; }
     if (text === '/resume') { send('listSessions'); return; }
+    if (submitHooks.some(hook => hook(text))) return;
     const attached = images;
     images = [];
     $('attachments').textContent = '';
@@ -849,7 +859,7 @@
     if (!e.target.closest('#menu, #more')) $('menu').hidden = true;
     const copy = e.target.closest('button.copy');
     if (copy) {
-      navigator.clipboard.writeText(copy.nextElementSibling.textContent)
+      navigator.clipboard.writeText(copy.closest('.code').querySelector('code').textContent)
         .then(() => { copy.textContent = '✓'; setTimeout(() => { copy.textContent = '⧉'; }, 1200); });
       return;
     }
@@ -1011,7 +1021,8 @@
       $('title').textContent = m.folder ? m.folder.split('\\').pop() : 'Open a solution or folder';
     },
     capabilities: m => {
-      commands = [...(m.commands || []), { name: 'clear', description: 'New conversation' }, { name: 'resume', description: 'Resume a conversation' }];
+      commands = [...(m.commands || []), { name: 'clear', description: 'New conversation' }, { name: 'resume', description: 'Resume a conversation' },
+        { name: 'btw', description: 'Ask something on the side without interrupting the work' }];
       const select = $('model');
       select.length = 1;
       for (const model of m.models || []) if (model.value !== 'default') addOption(select, model.value, model.displayName);
@@ -1039,6 +1050,11 @@
     if (data.tab && !tab && data.type !== 'capabilities') return;
     handlers[data.type]?.(data, tab);
   }
+  // Lo que usa extras.js, que se carga después y antes de que llegue ningún mensaje.
+  window.claudeUi = {
+    $, el, button, append, note, send, addCard, handlers, menuItems, markdown, ask, run, current: () => current,
+    onSubmit: hook => submitHooks.push(hook), onSelect: hook => selectHooks.push(hook)
+  };
   if (host) host.addEventListener('message', e => receive(e.data));
   else { window.claudeTest = receive; window.claudeSent = []; } // vista previa fuera de Visual Studio
   send('ready');
