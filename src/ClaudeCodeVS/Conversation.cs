@@ -21,7 +21,8 @@ namespace ClaudeCodeVS
             "Run tests with runTests and debug one with debugTest. findImplementations, callHierarchy, typeHierarchy and getProjectGraph explore the code. " +
             "To investigate runtime failures use debugStart, debugAttach, debugState, debugThreads, breakOnException, setBreakpoint and debugControl; " +
             "readOutput shows Trace output and captureWindow screenshots the running app; profileSample finds hot spots and openDump opens crash dumps. " +
-            "In non-SDK-style projects, add new files to the project file yourself.";
+            "testCoverage shows what the tests miss. Prefer renameSymbol and formatDocument to editing text for renames and formatting. " +
+            "uiTree and uiAction drive the app being debugged. In non-SDK-style projects, add new files with addFileToProject.";
 
         private static readonly string[] StandardReadOnly =
         {

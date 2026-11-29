@@ -32,6 +32,10 @@ namespace ClaudeCodeVS
                 "Run unit tests and return per-failure messages and stack traces. filter is a test name fragment. repeat runs them up to N times and stops at the first failure (flaky tests).",
                 false, (a, ct) => RunTestsAsync((string)a["projectName"], (string)a["filter"], (int?)a["repeat"] ?? 1, ct),
                 "projectName:string", "filter:string", "repeat:integer"),
+            new IdeTool("testCoverage",
+                "Run the tests collecting code coverage. Returns the files with most uncovered lines; fileFilter (part of a path) also lists the uncovered line numbers. Needs SDK-style test projects.",
+                false, (a, ct) => CoverageAsync((string)a["projectName"], (string)a["fileFilter"], ct),
+                "projectName:string", "fileFilter:string"),
             new IdeTool("debugTest",
                 "Run one test under the Visual Studio debugger (SDK-style projects). Set breakpoints or breakOnException first; returns the state when it stops.",
                 false, (a, ct) => DebugTestAsync((string)a["projectName"], (string)a["filter"], (int?)a["waitSeconds"] ?? 60, ct),
@@ -208,6 +212,35 @@ namespace ClaudeCodeVS
                 }
             }
             return report;
+        }
+
+        private async System.Threading.Tasks.Task<JToken> CoverageAsync(string projectName, string fileFilter, CancellationToken ct)
+        {
+            var target = await TestTargetAsync(projectName);
+            if (!target.SdkStyle) throw new NotSupportedException("testCoverage needs an SDK-style test project.");
+            if (UsesTestingPlatform(target.Folder)) throw new NotSupportedException("testCoverage is not supported with Microsoft.Testing.Platform.");
+            await System.Threading.Tasks.TaskScheduler.Default;
+            var results = Path.Combine(Path.GetTempPath(), "claude-vs-coverage", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(results);
+            try
+            {
+                // El recolector viene con Microsoft.NET.Test.Sdk.
+                var info = Redirected("dotnet.exe",
+                    new[] { "test", target.Path, "--collect", "Code Coverage;Format=cobertura", "--results-directory", results }, target.Folder);
+                var (code, output) = await ExecuteAsync(info, ct);
+                var files = Directory.GetFiles(results, "*.cobertura.xml", SearchOption.AllDirectories);
+                if (files.Length == 0)
+                    throw new InvalidOperationException("No coverage report was produced (exit code " + code + "):\n"
+                        + (output.Length > 4000 ? output.Substring(output.Length - 4000) : output));
+                var report = CoverageReport.Summarize(files.Select(File.ReadAllText), fileFilter);
+                report["testsPassed"] = code == 0;
+                return report;
+            }
+            finally
+            {
+                try { Directory.Delete(results, true); }
+                catch (IOException) { }
+            }
         }
 
         private static JObject Merge(IEnumerable<JObject> reports)

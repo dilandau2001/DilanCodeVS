@@ -9,6 +9,22 @@ namespace ClaudeCodeVS.Tests
     public class ExtraTests
     {
         [Fact]
+        public void Coverage_merges_reports_and_lists_uncovered_lines()
+        {
+            const string first = "<coverage><packages><package><classes><class filename=\"C:\\a.cs\"><lines>" +
+                "<line number=\"1\" hits=\"1\"/><line number=\"2\" hits=\"0\"/><line number=\"3\" hits=\"0\"/><line number=\"4\" hits=\"0\"/>" +
+                "</lines></class></classes></package></packages></coverage>";
+            const string second = "<coverage><packages><package><classes><class filename=\"C:\\a.cs\"><lines>" +
+                "<line number=\"2\" hits=\"5\"/></lines></class></classes></package></packages></coverage>";
+
+            var report = CoverageReport.Summarize(new[] { first, second }, "a.cs");
+
+            Assert.Equal(50.0, (double)report["percent"]);
+            Assert.Equal("3-4", (string)report["files"][0]["uncovered"]);
+            Assert.Equal("1-3, 7", CoverageReport.Ranges(new[] { 7, 1, 2, 3 }));
+        }
+
+        [Fact]
         public void Skills_and_rules_can_be_installed_disabled_and_removed()
         {
             var temp = Path.Combine(Path.GetTempPath(), "custom-test-" + Guid.NewGuid().ToString("N"));

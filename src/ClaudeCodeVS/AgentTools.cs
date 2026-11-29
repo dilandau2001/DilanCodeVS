@@ -46,7 +46,7 @@ namespace ClaudeCodeVS
         private IReadOnlyList<IdeTool> Describe()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            return CoreTools().Concat(CodeTools()).Concat(TestTools()).Concat(DebuggerTools()).Concat(InfoTools()).Concat(ReviewTools()).Concat(ProfilingTools()).ToList();
+            return CoreTools().Concat(CodeTools()).Concat(TestTools()).Concat(DebuggerTools()).Concat(InfoTools()).Concat(ReviewTools()).Concat(ProfilingTools()).Concat(RefactorTools()).Concat(UiTools()).ToList();
         }
 
         private IdeTool[] CoreTools() => new[]
