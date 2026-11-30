@@ -51,6 +51,12 @@ By default the extension uses Claude Code with your Claude account. In `⋯` > M
 - Local models need a large context: load them with at least 64k tokens (in LM Studio: `lms load <model> -c 65536`). Claude Code's instructions and tools alone take many thousands of tokens.
 - Plan usage, Remote Control and Claude in Chrome only work with Claude. Paid APIs (OpenAI…) bill your key.
 
+### Without internet or GitHub
+
+With a local model (LM Studio, Ollama or another server on your network) everything works offline and without a GitHub or Claude account: the CLI runs with telemetry, error reports, updates and other external checks turned off, and only talks to your server. An automated test runs a turn with tools through a proxy that refuses every outbound connection and checks that the CLI attempted none (a control test confirms the proxy does see the traffic of the Claude provider).
+
+Things that use the network only when you click them: the installation guide link, pull requests and GitHub issues (`gh`), updating the CLI, downloading a voice model and `git pull` before the first message (off by default). Needed once, while online: the extension (a local `.vsix`) and the Claude Code CLI; neither needs GitHub. User-level MCP servers (in `~/.claude.json`) are not used with other providers; project `.mcp.json` servers are.
+
 Verified: Claude Code reading a file with a tool and answering, with Gemma 4 12B in LM Studio both directly and through the OpenAI bridge; and that another provider receives its own key and not the Claude session (automated tests).
 
 ## Voice

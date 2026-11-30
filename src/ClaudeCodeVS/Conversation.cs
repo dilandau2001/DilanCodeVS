@@ -188,7 +188,8 @@ namespace ClaudeCodeVS
                 AllowBypassPermissions = _package.Options.AllowBypassPermissions,
                 AllowApiKey = _package.Options.AllowApiKey,
                 PromptSuggestions = _package.Options.PromptSuggestions,
-                Chrome = _package.Options.ClaudeInChrome,
+                // Claude in Chrome es un servicio de Claude: con un modelo local no se conecta.
+                Chrome = _package.Options.ClaudeInChrome && ClaudeCodeVS.Core.Providers.ModelProvider.Current.IsClaude,
             });
             session.PermissionHandler = AskPermissionAsync;
             // Antes de cada edición se guarda el texto para poder revisarla en el editor.

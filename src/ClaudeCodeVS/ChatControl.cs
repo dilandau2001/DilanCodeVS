@@ -67,6 +67,8 @@ namespace ClaudeCodeVS
             core.SetVirtualHostNameToFolderMapping("claude-vs.invalid", folder, CoreWebView2HostResourceAccessKind.Deny);
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
+            // La página es local: sin comprobaciones de SmartScreen hacia internet.
+            core.Settings.IsReputationCheckingRequired = false;
             // La página nunca navega fuera; los enlaces se abren en el navegador del sistema.
             core.NavigationStarting += (s, e) =>
             {

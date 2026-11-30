@@ -60,6 +60,12 @@ namespace ClaudeCodeVS.Core.Providers
             "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
         };
 
+        public static readonly string[] OfflineVariables =
+        {
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING",
+            "DISABLE_BUG_COMMAND", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
+        };
+
         public static ProviderSettings Current { get; set; } = new ProviderSettings();
 
         /// <summary>
@@ -135,8 +141,9 @@ namespace ClaudeCodeVS.Core.Providers
             environment["ANTHROPIC_API_KEY"] = token;
             if (!string.IsNullOrEmpty(provider.Model))
                 foreach (var name in ModelVariables) environment[name] = provider.Model;
-            // Nada de telemetría ni comprobaciones contra los servidores de Anthropic.
-            environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
+            // Sin internet: nada de telemetría, informes de errores, actualizaciones ni comprobaciones externas.
+            // (OfflineTests comprueba que con un modelo local el CLI no intenta ninguna conexión hacia fuera.)
+            foreach (var name in OfflineVariables) environment[name] = "1";
         }
 
         /// <summary>Para ProcessStartInfo.EnvironmentVariables.</summary>

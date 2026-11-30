@@ -34,7 +34,7 @@ namespace ClaudeCodeVS.Tests
             Assert.Equal("no-key", environment["ANTHROPIC_API_KEY"]);
             Assert.False(environment.ContainsKey("ANTHROPIC_AUTH_TOKEN"));
             Assert.Equal("google/gemma-4-12b-qat", environment["ANTHROPIC_DEFAULT_HAIKU_MODEL"]);
-            Assert.Equal("1", environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]);
+            Assert.All(ModelProvider.OfflineVariables, name => Assert.Equal("1", environment[name]));
             Assert.Equal(ModelProvider.ConfigDirectory, environment["CLAUDE_CONFIG_DIR"]);
         }
 
