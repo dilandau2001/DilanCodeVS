@@ -1,0 +1,28 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
+  <Metadata>
+    <Identity Id="DilanCode.VisualStudio" Version="1.0.3" Language="en-US" Publisher="Dilandau" />
+    <DisplayName>Dilan Code for Visual Studio</DisplayName>
+    <Description xml:space="preserve">AI coding agent for Visual Studio: chat panel, change review in the editor and agent tools. Works with your Claude account (Claude Code) or with other providers and local models. Unofficial project, not affiliated with Anthropic.</Description>
+    <License>LICENSE.txt</License>
+    <ReleaseNotes>CHANGELOG.md</ReleaseNotes>
+    <Icon>Resources\Dilan128.png</Icon>
+    <PreviewImage>Resources\Dilan128.png</PreviewImage>
+    <Tags>AI, agent, chat, Claude, Claude Code, LLM, local models, Ollama, LM Studio, OpenAI, code review, refactoring</Tags>
+  </Metadata>
+  <Installation>
+    <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.14,19.0)">
+      <ProductArchitecture>amd64</ProductArchitecture>
+    </InstallationTarget>
+  </Installation>
+  <Dependencies>
+    <Dependency Id="Microsoft.Framework.NDP" DisplayName="Microsoft .NET Framework" Version="[4.7.2,)" />
+  </Dependencies>
+  <Prerequisites>
+    <Prerequisite Id="Microsoft.VisualStudio.Component.CoreEditor" Version="[17.0,19.0)" DisplayName="Visual Studio core editor" />
+  </Prerequisites>
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.VsPackage" d:Source="Project" d:ProjectName="%CurrentProject%" Path="|%CurrentProject%;PkgdefProjectOutputGroup|" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011" />
+    <Asset Type="Microsoft.VisualStudio.MefComponent" d:Source="Project" d:ProjectName="%CurrentProject%" Path="|%CurrentProject%|" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011" />
+  </Assets>
+</PackageManifest>

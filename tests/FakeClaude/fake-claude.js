@@ -1,5 +1,5 @@
-// CLI simulado: habla el protocolo stream-json sin llamar a ningún modelo, para probar la extensión gratis.
-// "cambia <fichero> <texto> <nuevo>" simula una edición con aviso previo y permiso.
+// Simulated CLI: speaks the stream-json protocol without calling any model, to test the extension for free.
+// "cambia <file> <text> <new>" simulates an edit with prior notice and permission.
 const fs = require('fs'), path = require('path'), readline = require('readline'), crypto = require('crypto');
 const args = process.argv.slice(2);
 const option = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : ''; };
@@ -16,7 +16,7 @@ const ask = request => new Promise(resolve => {
 const say = text => out({ type: 'assistant', message: { id: 'm' + (++next), content: [{ type: 'text', text }], usage: { input_tokens: 1000, output_tokens: 10 } } });
 const done = text => out({ type: 'result', subtype: 'success', is_error: false, result: text, duration_ms: 100, usage: { output_tokens: 10 }, session_id: sessionId });
 
-// Respuestas de las peticiones aisladas (corregir y chat en línea).
+// Responses to the isolated requests (fix and inline chat).
 function isolated(prompt) {
   if (system.includes('SEARCH')) {
     const line = /^The line is: (.*)$/m.exec(prompt)[1];

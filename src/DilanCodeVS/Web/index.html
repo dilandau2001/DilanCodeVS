@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dilan</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header>
+    <span id="title">Dilan</span>
+    <button id="provider" title="Providers and models (click to configure)" hidden></button>
+    <button id="build" title="Build the solution and fix the errors">Build and fix</button>
+    <button id="history" title="Previous conversations">History</button>
+    <button id="terminal" title="Continue in a terminal">Terminal</button>
+    <button id="more" title="More actions and settings">⋯</button>
+  </header>
+  <nav id="tabs"></nav>
+  <div id="menu" hidden></div>
+  <div id="sessions" hidden><input id="sessionSearch" type="text" placeholder="Search conversations…"><div id="sessionRows"></div></div>
+  <button id="pinned" title="Go to this message" hidden></button>
+  <main id="logs"></main>
+  <div id="status" hidden></div>
+  <footer>
+    <div id="suggestions" hidden></div>
+    <div id="voice" hidden>
+      <label title="How you talk to Dilan: with a shortcut (spoken or written reply), always listening for “Dilan”, or Windows dictation.">Interaction
+        <select id="voiceInteraction">
+          <option value="SpokenReply">Shortcut, spoken reply</option>
+          <option value="WrittenReply">Shortcut, written reply</option>
+          <option value="Continuous">Always listening for “Dilan”</option>
+          <option value="WindowsDictation">Windows dictation (no download)</option>
+        </select>
+      </label>
+      <label class="whisper" title="Whisper model that transcribes on this computer. Bigger is more accurate and slower.">Model <select id="voiceModel"></select></label>
+      <label class="whisper" title="Choosing a language instead of Auto makes transcription about twice as fast.">Language
+        <select id="voiceLanguage">
+          <option value="Auto">Auto (slower)</option>
+          <option value="Spanish">Spanish</option>
+          <option value="English">English</option>
+        </select>
+      </label>
+      <label class="whisper" title="Microphone used to listen. Empty: the Windows default.">Microphone <select id="voiceMicrophone"></select></label>
+      <div id="voiceNote" class="stats"></div>
+      <div class="row">
+        <button id="voiceDownload" class="whisper primary" title="Downloads the chosen voice model from huggingface.co (checked by SHA-256)."></button>
+        <button id="voiceDelete" class="whisper" title="Deletes the downloaded voice model to free disk space.">Delete model</button>
+        <button id="voiceClose">Close</button>
+      </div>
+    </div>
+    <div id="voiceStatus" hidden></div>
+    <div id="pending" hidden></div>
+    <div id="queue" hidden></div>
+    <div id="attachments"></div>
+    <textarea id="input" rows="3" placeholder="Ask Dilan…  (@ file, # context, / commands)"></textarea>
+    <div id="bar">
+      <select id="mode" title="Permission mode of this conversation: ask before each edit, edit automatically, plan first without changes, or auto.">
+        <option value="default">Ask before edits</option>
+        <option value="acceptEdits">Edit automatically</option>
+        <option value="plan">Plan mode</option>
+        <option value="auto">Auto</option>
+      </select>
+      <select id="providerSelect" title="Provider (configure them in Settings)"></select>
+      <select id="model" title="Model of the provider"><option value="">Default model</option></select>
+      <select id="effort" title="How much the model thinks before answering. More effort: better answers for hard problems, slower and more quota.">
+        <option value="">Default effort</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+        <option value="xhigh">Very high</option>
+        <option value="max">Max</option>
+      </select>
+      <label id="context" title="Send the active file or selection"><input type="checkbox" id="includeContext" checked><span id="selection">No file</span></label>
+      <span id="estimate" hidden></span>
+      <button id="tasks" title="Agents and background tasks" hidden></button>
+      <button id="meter" hidden></button>
+      <button id="attach" title="Attach files (you can also drag them)">📎</button>
+      <input id="file" type="file" multiple hidden>
+      <button id="mic" title="Talk to Dilan (Ctrl+Shift+Alt+V). Right-click: voice settings">🎤</button>
+      <button id="send" class="primary" title="Send the message. The send key can be changed in ⋯ > Panel preferences.">Send</button>
+    </div>
+  </footer>
+  <script src="app.js"></script>
+  <script src="extras.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/DilanCodeVS.Core/DilanCodeVS.Core.csproj" />
+  <Project Path="src/DilanCodeVS.Voice/DilanCodeVS.Voice.csproj" />
+  <Project Path="src/DilanCodeVS/DilanCodeVS.csproj" />
+  <Project Path="tests/DilanCodeVS.Tests/DilanCodeVS.Tests.csproj" />
+</Solution>

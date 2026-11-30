@@ -1,6 +1,8 @@
-# Claude Code for Visual Studio (unofficial)
+# Dilan Code for Visual Studio
 
-Visual Studio 2026 extension (also targets 2022 17.14) that integrates Claude Code. It drives your own `claude` CLI; it is not an Anthropic product.
+Visual Studio 2026 extension (also targets 2022 17.14): an AI coding agent with a chat panel, change review in the editor and agent tools. It works with your Claude account or with other providers and local models. The agent behind every provider is your own Claude Code CLI (`claude`); this is not an Anthropic product.
+
+It was called "Claude Code for Visual Studio" until version 0.9. From 1.0.3 it is a different package (`DilanCode.VisualStudio`): uninstall "Claude Code for Visual Studio" or earlier Dilan builds first (Extensions > Manage Extensions). Settings, voice models and conversations are kept (the data moves from `%LOCALAPPDATA%\ClaudeCodeVS` to `%LOCALAPPDATA%\DilanCodeVS` the first time it starts).
 
 ## Build and install
 
@@ -8,48 +10,77 @@ Visual Studio 2026 extension (also targets 2022 17.14) that integrates Claude Co
 .\build.ps1
 ```
 
-Close Visual Studio and double-click `src\ClaudeCodeVS\bin\Release\net472\ClaudeCodeVS.vsix`. To uninstall: Extensions > Manage Extensions.
+Close Visual Studio and double-click `src\DilanCodeVS\bin\Release\net472\DilanCodeVS.vsix`. To uninstall: Extensions > Manage Extensions.
 
-Requirements: Claude Code CLI signed in, and the WebView2 Runtime (included in Windows 11). When changing the version number, delete `bin` and `obj` before building.
+Requirements: Claude Code CLI installed (and signed in, for the Claude provider), and the WebView2 Runtime (included in Windows 11). When changing the version number, delete `bin` and `obj` before building.
+
+## Getting started
+
+1. **Install Claude Code**, the agent behind every provider ([setup guide](https://code.claude.com/docs/en/setup); on Windows, in PowerShell: `irm https://claude.ai/install.ps1 | iex`). If it is missing, the chat shows a card with the guide.
+2. **Choose how to use it**:
+   - **With your Claude account** (Pro, Max, Team or Enterprise): Extensions > Dilan > Settings > Providers and models > Claude > **Sign in with your Claude account…**. A console opens and then your browser; Claude Code keeps the login, Dilan never sees your password. If Claude Code is not signed in, the chat also shows a **Sign in** card.
+   - **With another provider or a local model**: in the same page, **Add…** a provider, paste its API key if it needs one, **Get models from the server** and **Use this provider**.
+3. Open the chat (Extensions > Dilan > Chat) and write.
+
+Every setting has an explanation: hover it or select it and read the panel at the bottom of the settings window. Menu items and chat controls explain themselves in their tooltips.
 
 ## Where things are
 
+Everything of the extension carries the Dilan icon. The main menu is **Extensions > Dilan**.
+
 | Action | How |
 |---|---|
-| Open the chat panel | Tools > Claude Code, or `Ctrl+Shift+Alt+Q` |
-| Mention the selection | Editor context menu, or `Ctrl+Shift+Alt+M` |
-| Inline chat (edit the selection) | `Ctrl+Shift+Alt+Enter`, or editor > Claude > Edit with Instructions |
+| Open the chat panel | Extensions > Dilan > Chat, or `Ctrl+Shift+Alt+Q` |
+| Settings | Extensions > Dilan > Settings…, or `⋯` > Settings in the panel |
+| Version, information and link to this repository | Extensions > Dilan > About Dilan Code… |
+| Change provider or model | The provider and model combos at the bottom of the chat |
+| Mention the selection | Editor context menu > Dilan: Add Selection to Chat, or `Ctrl+Shift+Alt+M` |
+| Inline chat (edit the selection) | `Ctrl+Shift+Alt+Enter`, or editor > Dilan > Edit with Instructions |
 | Suggest code at the caret | `Ctrl+Alt+Space`; `Tab` accepts, `Esc` dismisses |
 | Suggest the next edit (based on what you just changed) | `Ctrl+Shift+Alt+N` |
-| Explain, fix, tests, document, simplify, review, names, adapt pasted code, conditional breakpoint | Editor context menu and its Claude submenu |
+| Explain, fix, tests, document, simplify, review, names, adapt pasted code, conditional breakpoint | Editor context menu (Dilan: …) and its Dilan submenu |
 | Explain an identifier | Link in the hover tooltip |
-| Fix an error or warning | Light bulb > "Fix with Claude" (or "Explain"); Error List context menu |
-| Exception while debugging | Bar above the editor: "Ask Claude" / "Fix with Claude" |
+| Fix an error or warning | Light bulb > "Fix with Dilan" (or "Explain"); Error List context menu |
+| Exception while debugging | Bar above the editor: "Ask Dilan" / "Fix with Dilan" |
 | Failing tests | Test Explorer context menu |
-| Review, commit message, merge conflicts | Git Changes menus, or Tools > Claude: Tests and Git |
-| Add files and projects to the chat, explain, review, test them | Solution Explorer > Claude, or drop them on the strip under the panel |
-| Talk to Claude by voice | `Ctrl+Shift+Alt+V` or the 🎤 button (right-click it for voice settings) |
-| CLI in a docked terminal connected to the IDE | Tools > Claude Code in Terminal (click inside it to type) |
+| Review, commit message, merge conflicts | Git Changes menus, or Extensions > Dilan > Tests and Git |
+| Add files and projects to the chat, explain, review, test them | Solution Explorer > Dilan, or drop them on the strip under the panel |
+| Talk by voice | `Ctrl+Shift+Alt+V` or the 🎤 button (right-click it for voice settings) |
+| The agent CLI in a docked terminal connected to the IDE | Extensions > Dilan > Agent in Terminal (click inside it to type) |
 | Next / previous change to review | `Ctrl+Shift+Alt+J` / `Ctrl+Shift+Alt+K` |
-| Another chat window | Tools > Claude: New Chat Window |
+| Another chat window | Extensions > Dilan > New Chat Window |
 
-## Model provider
+## Privacy
 
-By default the extension uses Claude Code with your Claude account. In `⋯` > Model provider (or the button with the model name in the header) you can switch to another model; Claude Code keeps doing the agent work (tools, permissions, edits, review marks) with that model:
+- The extension has no telemetry and sends nothing to its author.
+- Your prompts and the code the agent reads go to the provider you choose (Anthropic for Claude, your API provider, or your own server). With a local model nothing leaves your computer or network.
+- API keys are stored encrypted for your Windows user (DPAPI) and only sent to their provider. Your Claude login stays in Claude Code and is never sent to other providers.
+- Claude Code has its own data and telemetry settings, described by Anthropic.
 
-| Provider | Server | How |
+## Settings
+
+Extensions > Dilan > Settings opens a window with the settings in blocks: **General**, **Providers and models**, **Chat panel**, **Instructions and tools**, **Claude**, **Editor**, **Automation** and **Voice**. Hovering or selecting a setting shows at the bottom what it does and its default value. Changes apply with OK or Apply. The settings are no longer in Tools > Options.
+
+## Providers and models
+
+By default the extension uses Claude Code with your Claude account (the **Claude** provider, which is always there). In Settings > Providers and models you can add other providers; Claude Code keeps doing the agent work (tools, permissions, edits, review marks) with their models:
+
+| Provider (Add…) | Server | How |
 |---|---|---|
-| LM Studio | `http://localhost:1234` | Anthropic API, direct |
-| Ollama | `http://localhost:11434` | Anthropic API, direct |
-| Other Anthropic-compatible server or gateway | your address | direct |
-| OpenAI, Azure OpenAI, vLLM, llama.cpp and other OpenAI-compatible servers | your address (`/v1`) | through a local bridge that translates the API |
+| LM Studio, Ollama (local, free) | `http://localhost:1234`, `http://localhost:11434` | Anthropic API, direct |
+| Anthropic API (API key) | `https://api.anthropic.com` | Anthropic API, direct |
+| OpenAI, Google Gemini, Mistral, DeepSeek, Groq, OpenRouter | their address | through a local bridge that translates the OpenAI API |
+| Other server with the OpenAI API (vLLM, llama.cpp, LiteLLM, Azure OpenAI…) | your address (`/v1`) | through the local bridge |
+| Other server with the Anthropic API or gateway | your address | direct |
 
-- **List models** asks the server for its models; choose one. It is used for everything, including subagents, suggestions and inline chat.
-- The API key is stored encrypted for your Windows user (DPAPI). Local servers do not need one.
-- With another provider the CLI runs with its own config folder (`%LOCALAPPDATA%\ClaudeCodeVS\provider-config`) that never contains your Claude login, so the Claude session is not sent to other servers. Your `settings.json`, `CLAUDE.md`, skills, agents, commands and rules are copied there; conversations are kept separately per provider.
+- Each provider has a name, its address, its API key and its list of models. **Get models from the server** fills the list (it is not a model request and costs nothing); you can also type model ids.
+- In the chat, the first combo at the bottom chooses the provider and the second one its model. With Claude the model is per conversation (Default, Opus, Sonnet, Haiku); with other providers the chosen model is used for everything, including subagents, suggestions and inline chat. Changing provider restarts the open conversations from their next message.
+- To go back to your Claude account, choose **Claude** in the provider combo.
+- API keys are stored encrypted for your Windows user (DPAPI) and only sent to their server. Local servers do not need one. Paid APIs bill your key.
+- With another provider the CLI runs with its own config folder (`%LOCALAPPDATA%\DilanCodeVS\provider-config`) that never contains your Claude login, so the Claude session is not sent to other servers. Your `settings.json`, `CLAUDE.md`, skills, agents, commands and rules are copied there; conversations are kept separately per provider.
 - The bridge listens only on 127.0.0.1 and requires a random token, so other programs cannot use your key through it.
 - Local models need a large context: load them with at least 64k tokens (in LM Studio: `lms load <model> -c 65536`). Claude Code's instructions and tools alone take many thousands of tokens.
-- Plan usage, Remote Control and Claude in Chrome only work with Claude. Paid APIs (OpenAI…) bill your key.
+- Plan usage, Remote Control and Claude in Chrome only work with Claude.
 
 ### Without internet or GitHub
 
@@ -65,23 +96,23 @@ For a setup where Visual Studio and the model server are in the company network 
 
 **On a computer with internet (once)**
 
-1. Get `ClaudeCodeVS.vsix` (build it with `build.ps1`; the build needs NuGet).
+1. Get `DilanCodeVS.vsix` (build it with `build.ps1`; the build needs NuGet).
 2. Get the Claude Code CLI binary (`claude.exe`, a single file), following Anthropic's terms and your company's policy.
-3. Optional, for voice: download the model file from the voice settings and copy it from `%LOCALAPPDATA%\ClaudeCodeVS\models`.
+3. Optional, for voice: download the model file from the voice settings and copy it from `%LOCALAPPDATA%\DilanCodeVS\models`.
 
 **On each developer computer**
 
-1. Copy `claude.exe` to `%USERPROFILE%\.local\bin\` (or anywhere, and set Tools > Options > Claude Code > claude.exe path).
+1. Copy `claude.exe` to `%USERPROFILE%\.local\bin\` (or anywhere, and set Extensions > Dilan > Settings > Claude > claude.exe path).
 2. Close Visual Studio and install the extension:
    ```powershell
-   & "C:\Program Files\Microsoft Visual Studio\18\Professional\Common7\IDE\VSIXInstaller.exe" /quiet ClaudeCodeVS.vsix
+   & "C:\Program Files\Microsoft Visual Studio\18\Professional\Common7\IDE\VSIXInstaller.exe" /quiet DilanCodeVS.vsix
    ```
    The WebView2 runtime is part of Windows 11; on Windows 10 use Microsoft's offline WebView2 installer.
-3. In the panel, `⋯` > Model provider:
+3. In Extensions > Dilan > Settings > Providers and models, **Add…**:
    - **Other server with the OpenAI API** for vLLM, TGI, LiteLLM, llama.cpp, or **Other server with the Anthropic API** if the server offers `/v1/messages` (recent vLLM, LM Studio, Ollama, LiteLLM).
    - Server: `http://llm-server:8000/v1` (your address). API key if the server needs one.
-   - **List models**, choose one, **Save**.
-   - **Company network** (in the same card): the internal CA certificate (`.pem`) if the server uses HTTPS with a company certificate; **Max output tokens** (for example 8192) if the server has a small context; the server is reached directly, without the system proxy, unless you tick it.
+   - **Get models from the server**, choose the model in use, **Use this provider**, **OK**.
+   - **Network** (in the same page): the internal CA certificate (`.pem`) if the server uses HTTPS with a company certificate; **Max output tokens** (for example 8192) if the server has a small context; the server is reached directly, without the system proxy, unless you tick it.
 
 No GitHub, Claude account or sign-in is needed. Nothing is downloaded at startup.
 
@@ -98,7 +129,7 @@ Verified with automated tests: a turn with tools against a local model while a p
 
 ## Voice
 
-Speech is transcribed on your computer with Whisper; audio is not sent anywhere and the temporary file is deleted after each phrase. Nothing extra ships in the VSIX: the first time, choose a model in the voice settings and download it (from huggingface.co, checked by SHA-256, stored in `%LOCALAPPDATA%\ClaudeCodeVS\models`).
+Speech is transcribed on your computer with Whisper; audio is not sent anywhere and the temporary file is deleted after each phrase. Nothing extra ships in the VSIX: the first time, choose a model in the voice settings and download it (from huggingface.co, checked by SHA-256, stored in `%LOCALAPPDATA%\DilanCodeVS\models`).
 
 | Model | Download |
 |---|---|
@@ -107,24 +138,24 @@ Speech is transcribed on your computer with Whisper; audio is not sent anywhere 
 | Small (default) | 190 MB |
 | Small full | 488 MB |
 
-Interaction, model, language and microphone can be changed at any time (voice settings or Tools > Options):
+Interaction, model, language and microphone can be changed at any time (voice settings or Extensions > Dilan > Settings > Voice):
 
 - **Shortcut, spoken reply** (default): press, talk while you stay in the editor; it is sent when you pause. The start of the reply is read aloud.
 - **Shortcut, written reply**: the same without reading aloud.
-- **Always listening**: the microphone stays on until you press again; only phrases starting with "Claude" are sent. "Claude, stop" interrupts.
+- **Always listening**: the microphone stays on until you press again; only phrases starting with "Dilan" are sent ("Claude" still works). "Dilan, stop" interrupts.
 - **Windows dictation**: Win+H in the input box, no download.
 
 Reading aloud uses the Windows voices; to hear Spanish, install a Spanish voice (Windows Settings > Time & language > Speech). Choosing a language instead of Auto makes transcription about twice as fast (about 3 s per phrase with Small on a 12-thread CPU; Auto about 6 s). Permissions are never approved by voice. Each spoken request uses quota like a typed one.
 
 ## Reviewing changes in the editor
 
-Anything Claude changes (chat, light bulb, inline chat, next edit) is marked: new lines in green, removed lines in red, with **✓ Keep** and **✗ Undo** on each block. The panel lists the pending files with "Keep all" and "Undo all". The change is already in the file; keeping only removes the mark. Changes made by shell commands are not marked, and the list is cleared when you switch solutions or close Visual Studio.
+Anything the agent changes (chat, light bulb, inline chat, next edit) is marked: new lines in green, removed lines in red, with **✓ Keep** and **✗ Undo** on each block. The panel lists the pending files with "Keep all" and "Undo all". The change is already in the file; keeping only removes the mark. Changes made by shell commands are not marked, and the list is cleared when you switch solutions or close Visual Studio.
 
 ## Panel
 
 - Several conversations in tabs (double-click to rename), restored when the solution is reopened.
 - History with search, rename and archive.
-- Messages sent while Claude works are queued; "Send now" steers the current turn.
+- Messages sent while the agent works are queued; "Send now" steers the current turn.
 - `@` files, `#` context (`#errors`, `#solution`, `#tests`, `#output`, `#changes`, C#/VB symbols), `/` commands, ↑↓ earlier messages, paste or drag files and images, dictation.
 - Permission mode, model and effort per tab. `Shift+Tab` cycles the mode, `Esc` stops.
 - Permission cards with a risk level; multi-block edits can be accepted block by block.
@@ -132,10 +163,10 @@ Anything Claude changes (chat, light bulb, inline chat, next edit) is marked: ne
 - Code blocks: insert in the editor, ask to apply, copy. Copy a whole answer.
 - `/btw question` asks on the side without interrupting. Suggested next request (`Tab`), off by default.
 - The current request stays pinned while scrolling; token estimate for long messages.
-- `⋯` > Usage and limits, Agents and background tasks (with Stop), My prompts, Claude Code settings (output style, permission rules, hooks, memory), Panel preferences (send key, thinking, text size), Remote Control, pull requests on GitHub or Azure DevOps, update and diagnose the CLI.
+- `⋯` > Usage and limits, Agents and background tasks (with Stop), My prompts, Remote Control, pull requests on GitHub or Azure DevOps, Settings.
 - Skills, agents, commands and rules: install from a folder or `.zip`, disable, remove (moved to a backup).
 - Group conversations and auto-archive old ones.
-- `⋯` menu: duplicate, own git worktree, focus view, bookmarks, export, PR description, conflicts, GitHub issues, MCP servers, plugins, skills and agents, account, settings and `CLAUDE.md`.
+- `⋯` menu, only for the conversation: duplicate, own git worktree, focus view, bookmarks, export, build, review, PR description, conflicts, GitHub issues, failing tests. Everything that is configuration is in Settings.
 
 ## Cost
 
@@ -156,11 +187,18 @@ The interface and the prompts sent by menus are in English. If you want answers 
 | The app being debugged | `uiTree`, `uiAction` (UI Automation) |
 | Observation and results | `readOutput`, `captureWindow`, `reportFindings`, `setClipboard` |
 
-Read-only tools do not ask. The first time Claude runs in a folder you are asked to confirm that you trust it.
+Read-only tools do not ask. The first time the agent runs in a folder you are asked to confirm that you trust it.
 
-## Options (Tools > Options > Claude Code)
+## Settings by block
 
-Suggest the next request, sound, shell commands in the Output window, run tests or a command after a turn, archive after days, another account folder (`CLAUDE_CONFIG_DIR`), Claude in Chrome, external terminal, protect secrets (on), restore tabs, taskbar notifications, build after a turn with changes, `git pull` before the first message, offer help on exceptions, automatic suggestions, bypass permissions and API key (off).
+- **General**: initial permission mode, bypass permissions (off), open diffs automatically, protect secret files (on), external terminal, shell commands in the Output window.
+- **Providers and models**: the providers, their keys and models, and the one in use.
+- **Chat panel**: send with Ctrl+Enter, show thinking, pin the current request, text size, restore conversations, taskbar notification, sound, suggest the next request, archive after days.
+- **Instructions and tools**: open your and the project's `CLAUDE.md` and `settings.json` (permission rules, hooks), the project's `.mcp.json`; skills, agents, commands and rules (enable, disable, remove, install a skill); list MCP servers and plugins; update and diagnose Claude Code.
+- **Claude**: `claude.exe` path, initial Claude model, another account folder (`CLAUDE_CONFIG_DIR`), allow `ANTHROPIC_API_KEY` (off), Claude in Chrome.
+- **Editor**: automatic suggestions (off), model for suggestions, help on exceptions.
+- **Automation**: build, run tests or a command after a turn with changes, `git pull` before the first message.
+- **Voice**: interaction, model size, language, microphone.
 
 ## What it does not do
 
@@ -191,15 +229,19 @@ Added in 0.8.0. Verified in Visual Studio without the model: `renameSymbol`, `te
 **Not verified**: a conversation with real edits, light bulb fix, inline chat, suggestions and next edit, clicking the new menu buttons, drag and drop, `#` references, `debugAttach`, `openDump`, dictation.
 
 ```powershell
-dotnet test tests\ClaudeCodeVS.Tests
+dotnet test tests\DilanCodeVS.Tests
 ```
 
 `CLAUDE_VS_LIVE=1` adds tests against the real CLI (no cost); `CLAUDE_VS_LIVE_MODEL=1` adds turns that use quota.
 
 ## Layout
 
-- `src/ClaudeCodeVS.Core`: IDE protocol (MCP over WebSocket), stream-json session, pseudo console and logic independent of Visual Studio.
-- `src/ClaudeCodeVS.Voice`: separate transcription process, so its native libraries and dependencies stay out of Visual Studio.
-- `src/ClaudeCodeVS`: VSIX package, editor integration and panel (`Web/`).
+- `src/DilanCodeVS.Core`: IDE protocol (MCP over WebSocket), stream-json session, pseudo console and logic independent of Visual Studio.
+- `src/DilanCodeVS.Voice`: separate transcription process, so its native libraries and dependencies stay out of Visual Studio.
+- `src/DilanCodeVS`: VSIX package, editor integration and panel (`Web/`).
 
 Code comments are in Spanish. The CLI protocols have no official specification; a CLI update could break them.
+
+## License
+
+MIT. See [LICENSE.txt](LICENSE.txt).
