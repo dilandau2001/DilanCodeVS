@@ -30,6 +30,9 @@ namespace ClaudeCodeVS
                 Model = ((string)message["model"] ?? "").Trim(),
                 // Vacío: se mantiene la clave guardada.
                 ApiKey = string.IsNullOrEmpty(key) ? _package.Options.ProviderKey : key,
+                UseProxy = (bool?)message["useProxy"] == true,
+                CaCertificateFile = ((string)message["caFile"] ?? "").Trim(),
+                MaxOutputTokens = (int?)message["maxTokens"] ?? 0,
             };
         }
 
@@ -46,6 +49,9 @@ namespace ClaudeCodeVS
                         url = options.ProviderUrl,
                         model = options.ProviderModel,
                         hasKey = options.ProviderKeyProtected.Length > 0,
+                        useProxy = options.ProviderUseProxy,
+                        caFile = options.ProviderCaCertificate,
+                        maxTokens = options.ProviderMaxOutputTokens,
                     });
                     break;
                 case "providerModels":
@@ -70,9 +76,22 @@ namespace ClaudeCodeVS
                         PostTo(tab, "error", new { text = "Enter the server address, for example http://localhost:1234." });
                         break;
                     }
+                    if (settings.CaCertificateFile.Length > 0)
+                    {
+                        try { ProviderHttp.LoadCertificate(settings.CaCertificateFile).Dispose(); }
+                        catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException || ex is FormatException
+                                                   || ex is System.Security.Cryptography.CryptographicException)
+                        {
+                            PostTo(tab, "error", new { text = "Could not read the certificate: " + ex.Message });
+                            break;
+                        }
+                    }
                     options.Provider = settings.Kind;
                     options.ProviderUrl = settings.BaseUrl;
                     options.ProviderModel = settings.Model;
+                    options.ProviderUseProxy = settings.UseProxy;
+                    options.ProviderCaCertificate = settings.CaCertificateFile;
+                    options.ProviderMaxOutputTokens = settings.MaxOutputTokens;
                     if ((bool?)message["clearKey"] == true) options.ProviderKey = "";
                     else if (!string.IsNullOrEmpty((string)message["key"])) options.ProviderKey = (string)message["key"];
                     options.SaveSettingsToStorage();

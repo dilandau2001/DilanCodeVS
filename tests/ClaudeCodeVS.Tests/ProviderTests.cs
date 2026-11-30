@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -36,6 +36,57 @@ namespace ClaudeCodeVS.Tests
             Assert.Equal("google/gemma-4-12b-qat", environment["ANTHROPIC_DEFAULT_HAIKU_MODEL"]);
             Assert.All(ModelProvider.OfflineVariables, name => Assert.Equal("1", environment[name]));
             Assert.Equal(ModelProvider.ConfigDirectory, environment["CLAUDE_CONFIG_DIR"]);
+        }
+
+        [Fact]
+        public void Company_server_is_reached_directly_with_its_certificate_and_token_limit()
+        {
+            var environment = new Dictionary<string, string> { ["NO_PROXY"] = "intranet", ["HTTPS_PROXY"] = "http://proxy:8080" };
+            ModelProvider.Apply(environment, false, new ProviderSettings
+            {
+                Kind = ProviderKind.AnthropicCompatible, BaseUrl = "https://llm.corp.local:8443", Model = "m",
+                CaCertificateFile = @"C:\certs\ca.pem", MaxOutputTokens = 8192,
+            });
+            Assert.Equal("intranet,localhost,127.0.0.1,llm.corp.local", environment["NO_PROXY"]);
+            Assert.Equal("localhost,127.0.0.1,llm.corp.local", environment["no_proxy"]);
+            Assert.Equal(@"C:\certs\ca.pem", environment["NODE_EXTRA_CA_CERTS"]);
+            Assert.Equal("8192", environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]);
+
+            var proxied = new Dictionary<string, string>();
+            ModelProvider.Apply(proxied, false, new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "https://llm.corp.local", UseProxy = true });
+            Assert.False(proxied.ContainsKey("NO_PROXY"));
+        }
+
+        [Fact]
+        public void Only_chains_ending_in_the_internal_authority_are_trusted()
+        {
+            using (var rsa = System.Security.Cryptography.RSA.Create(2048))
+            using (var leafKey = System.Security.Cryptography.RSA.Create(2048))
+            using (var otherKey = System.Security.Cryptography.RSA.Create(2048))
+            {
+                var name = new System.Security.Cryptography.X509Certificates.X500DistinguishedName("CN=Test Corp CA");
+                var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(name, rsa, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+                request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension(true, false, 0, true));
+                using (var authority = request.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(30)))
+                {
+                    var leafRequest = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=llm.corp.local", leafKey, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+                    using (var leaf = leafRequest.Create(authority, DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(10), new byte[] { 1, 2, 3, 4 }))
+                    using (var other = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=Other CA", otherKey, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1).CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(30)))
+                    {
+                        var file = System.IO.Path.GetTempFileName();
+                        try
+                        {
+                            System.IO.File.WriteAllText(file, "-----BEGIN CERTIFICATE-----\n" + Convert.ToBase64String(authority.RawData, Base64FormattingOptions.InsertLineBreaks) + "\n-----END CERTIFICATE-----\n");
+                            var loaded = ProviderHttp.LoadCertificate(file);
+                            var untrusted = System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors;
+                            Assert.True(ProviderHttp.Trusts(loaded, leaf, untrusted));
+                            Assert.False(ProviderHttp.Trusts(other, leaf, untrusted), "other CA trusted");
+                            Assert.False(ProviderHttp.Trusts(loaded, leaf, untrusted | System.Net.Security.SslPolicyErrors.RemoteCertificateNameMismatch), "name mismatch trusted");
+                        }
+                        finally { System.IO.File.Delete(file); }
+                    }
+                }
+            }
         }
 
         [Fact]
@@ -146,3 +197,5 @@ namespace ClaudeCodeVS.Tests
         }
     }
 }
+
+

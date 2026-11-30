@@ -32,12 +32,17 @@ namespace ClaudeCodeVS.Tests
         public async Task Local_model_works_with_no_internet_and_contacts_nobody_else()
         {
             if (string.IsNullOrEmpty(Model)) return;
-            var (result, attempts) = await RunAsync(
-                new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://localhost:1234", Model = Model },
-                "Read note.txt with the Read tool and reply with only the code word.", TimeSpan.FromMinutes(5));
-            Assert.False((bool)result["is_error"], (string)result["result"]);
-            Assert.Contains("LIGHTHOUSE", ((string)result["result"]).ToUpperInvariant());
-            Assert.Empty(attempts);
+            // Un modelo pequeño a veces contesta sin usar la herramienta: hasta tres intentos.
+            for (var attempt = 1; ; attempt++)
+            {
+                var (result, attempts) = await RunAsync(
+                    new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://localhost:1234", Model = Model },
+                    "Read note.txt with the Read tool and reply with only the code word.", TimeSpan.FromMinutes(5));
+                Assert.False((bool)result["is_error"], (string)result["result"]);
+                Assert.Empty(attempts);
+                if (((string)result["result"]).ToUpperInvariant().Contains("LIGHTHOUSE")) return;
+                Assert.True(attempt < 3, "The model never read the file: " + result["result"]);
+            }
         }
 
         /// <summary>
@@ -52,7 +57,37 @@ namespace ClaudeCodeVS.Tests
             Assert.Contains(attempts, a => a.Contains("anthropic.com"));
         }
 
-        private async Task<(JObject result, List<string> attempts)> RunAsync(ProviderSettings provider, string prompt, TimeSpan wait)
+        /// <summary>
+        /// Equipo de empresa: hay un proxy en HTTPS_PROXY que no conoce el servidor del modelo (ni siquiera
+        /// localhost). El plugin debe ir directo al servidor; también por el puente de OpenAI.
+        /// </summary>
+        [Fact]
+        public async Task Company_proxy_is_bypassed_for_the_model_server()
+        {
+            if (string.IsNullOrEmpty(Model)) return;
+            var anthropic = await RunAsync(
+                new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://localhost:1234", Model = Model },
+                "Read note.txt with the Read tool and reply with only the code word.", TimeSpan.FromMinutes(5), "intranet.example");
+            Assert.False((bool)anthropic.result["is_error"], (string)anthropic.result["result"]);
+            Assert.Empty(anthropic.attempts);
+
+            var settings = new ProviderSettings { Kind = ProviderKind.OpenAICompatible, BaseUrl = "http://localhost:1234/v1", Model = Model };
+            using (var bridge = new OpenAIBridge(() => settings))
+            {
+                bridge.Start();
+                ModelProvider.Bridge = () => (bridge.Url, bridge.Token);
+                try
+                {
+                    var openai = await RunAsync(settings, "Read note.txt with the Read tool and reply with only the code word.", TimeSpan.FromMinutes(5), "intranet.example");
+                    // Aquí importa que llegue al servidor sin pasar por el proxy, no lo que conteste el modelo.
+                    Assert.False((bool)openai.result["is_error"], (string)openai.result["result"]);
+                    Assert.Empty(openai.attempts);
+                }
+                finally { ModelProvider.Bridge = null; }
+            }
+        }
+
+        private async Task<(JObject result, List<string> attempts)> RunAsync(ProviderSettings provider, string prompt, TimeSpan wait, string noProxy = "localhost,127.0.0.1")
         {
             var executable = ClaudeLocator.Find() ?? throw new InvalidOperationException("claude.exe not found");
             var attempts = new ConcurrentBag<string>();
@@ -85,8 +120,8 @@ namespace ClaudeCodeVS.Tests
                 Environment.SetEnvironmentVariable(name, value);
             }
             foreach (var name in new[] { "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy" }) Set(name, "http://127.0.0.1:" + port);
-            Set("NO_PROXY", "localhost,127.0.0.1");
-            Set("no_proxy", "localhost,127.0.0.1");
+            Set("NO_PROXY", noProxy);
+            Set("no_proxy", noProxy);
 
             var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "offline-" + Guid.NewGuid().ToString("N"))).FullName;
             File.WriteAllText(Path.Combine(folder, "note.txt"), "The code word is LIGHTHOUSE.");
@@ -108,7 +143,10 @@ namespace ClaudeCodeVS.Tests
                     {
                         using (var timeout = new CancellationTokenSource(wait))
                             foreach (var message in messages.GetConsumingEnumerable(timeout.Token))
+                                {
+                                if ((string)message["type"] == "assistant") foreach (var block in message["message"]["content"]) _output.WriteLine("block: " + block["type"] + " " + (block["name"] ?? block["text"]));
                                 if ((string)message["type"] == "result") { result = message; break; }
+                            }
                     }
                     catch (OperationCanceledException) { }
                     // Lo que el CLI hace en segundo plano después del turno también cuenta.
@@ -131,3 +169,4 @@ namespace ClaudeCodeVS.Tests
         }
     }
 }
+

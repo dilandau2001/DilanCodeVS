@@ -252,6 +252,18 @@ namespace ClaudeCodeVS
         [Description("Model id on that server, for example google/gemma-4-12b-qat. Used for everything, including subagents and suggestions.")]
         public string ProviderModel { get; set; } = "";
 
+        [Category("Model provider"), DisplayName("Use the system proxy")]
+        [Description("Off: the model server is reached directly, even if Windows or HTTPS_PROXY define a proxy (usual for a server in the company network).")]
+        public bool ProviderUseProxy { get; set; }
+
+        [Category("Model provider"), DisplayName("Internal CA certificate")]
+        [Description("PEM or DER file of the company's certificate authority, if the server uses HTTPS with its own certificate. Empty: the Windows certificate store.")]
+        public string ProviderCaCertificate { get; set; } = "";
+
+        [Category("Model provider"), DisplayName("Max output tokens")]
+        [Description("Limit for each reply. 0: what Claude Code asks for (up to 32k). Set it if the server rejects requests because max_tokens exceeds its context.")]
+        public int ProviderMaxOutputTokens { get; set; }
+
         /// <summary>Cifrada con DPAPI; se cambia desde el panel.</summary>
         [Browsable(false)]
         public string ProviderKeyProtected { get; set; } = "";

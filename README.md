@@ -59,6 +59,43 @@ Things that use the network only when you click them: the installation guide lin
 
 Verified: Claude Code reading a file with a tool and answering, with Gemma 4 12B in LM Studio both directly and through the OpenAI bridge; and that another provider receives its own key and not the Claude session (automated tests).
 
+## Company model server, no internet
+
+For a setup where Visual Studio and the model server are in the company network and neither has internet access.
+
+**On a computer with internet (once)**
+
+1. Get `ClaudeCodeVS.vsix` (build it with `build.ps1`; the build needs NuGet).
+2. Get the Claude Code CLI binary (`claude.exe`, a single file), following Anthropic's terms and your company's policy.
+3. Optional, for voice: download the model file from the voice settings and copy it from `%LOCALAPPDATA%\ClaudeCodeVS\models`.
+
+**On each developer computer**
+
+1. Copy `claude.exe` to `%USERPROFILE%\.local\bin\` (or anywhere, and set Tools > Options > Claude Code > claude.exe path).
+2. Close Visual Studio and install the extension:
+   ```powershell
+   & "C:\Program Files\Microsoft Visual Studio\18\Professional\Common7\IDE\VSIXInstaller.exe" /quiet ClaudeCodeVS.vsix
+   ```
+   The WebView2 runtime is part of Windows 11; on Windows 10 use Microsoft's offline WebView2 installer.
+3. In the panel, `⋯` > Model provider:
+   - **Other server with the OpenAI API** for vLLM, TGI, LiteLLM, llama.cpp, or **Other server with the Anthropic API** if the server offers `/v1/messages` (recent vLLM, LM Studio, Ollama, LiteLLM).
+   - Server: `http://llm-server:8000/v1` (your address). API key if the server needs one.
+   - **List models**, choose one, **Save**.
+   - **Company network** (in the same card): the internal CA certificate (`.pem`) if the server uses HTTPS with a company certificate; **Max output tokens** (for example 8192) if the server has a small context; the server is reached directly, without the system proxy, unless you tick it.
+
+No GitHub, Claude account or sign-in is needed. Nothing is downloaded at startup.
+
+**The model server**
+
+- Tool calling must be on. vLLM: `--enable-auto-tool-choice --tool-call-parser <parser for your model>`. LM Studio: a model with tool support. Ollama: a model with tools.
+- Context of 64k tokens or more (vLLM `--max-model-len`, LM Studio context length, Ollama `num_ctx`): Claude Code's instructions and tools take many thousands of tokens.
+- Reachable from the developer computers: LM Studio "Serve on Local Network"; Ollama `OLLAMA_HOST=0.0.0.0`.
+- Bigger models follow the agent instructions better. In our tests Gemma 4 12B sometimes answered without using the tool it was asked to use; prefer the largest model the server can run.
+
+**Not available without internet**: Claude-only features (plan usage, Remote Control, Claude in Chrome), downloading voice models (copy them instead), Windows dictation (it is an online service), GitHub pull requests and issues. Client certificates (mutual TLS) are not supported.
+
+Verified with automated tests: a turn with tools against a local model while a proxy refuses every outbound connection (no connection attempted); a company proxy in `HTTPS_PROXY` that does not exclude the model server is bypassed, directly and through the OpenAI bridge; only chains ending in the configured CA are trusted.
+
 ## Voice
 
 Speech is transcribed on your computer with Whisper; audio is not sent anywhere and the temporary file is deleted after each phrase. Nothing extra ships in the VSIX: the first time, choose a model in the voice settings and download it (from huggingface.co, checked by SHA-256, stored in `%LOCALAPPDATA%\ClaudeCodeVS\models`).

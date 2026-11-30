@@ -23,15 +23,16 @@ namespace ClaudeCodeVS.Core.Providers
     public sealed class OpenAIBridge : IDisposable
     {
         private readonly Func<ProviderSettings> _settings;
-        private readonly HttpClient _client;
+        private readonly HttpMessageHandler _handler;
+        private HttpClient _client;
+        private string _clientKey;
         private readonly CancellationTokenSource _stop = new CancellationTokenSource();
         private TcpListener _listener;
 
         public OpenAIBridge(Func<ProviderSettings> settings, HttpMessageHandler handler = null)
         {
             _settings = settings;
-            _client = handler == null ? new HttpClient() : new HttpClient(handler, false);
-            _client.Timeout = Timeout.InfiniteTimeSpan;
+            _handler = handler;
             var bytes = new byte[24];
             using (var random = RandomNumberGenerator.Create()) random.GetBytes(bytes);
             Token = "bridge-" + BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
@@ -202,6 +203,8 @@ namespace ClaudeCodeVS.Core.Providers
             var model = string.IsNullOrEmpty(settings.Model) ? (string)anthropic["model"] : settings.Model;
             anthropic["model"] = model;
             var baseUrl = ProviderSettings.OpenAIBase(settings.BaseUrl);
+            if (settings.MaxOutputTokens > 0 && ((int?)anthropic["max_tokens"] ?? int.MaxValue) > settings.MaxOutputTokens)
+                anthropic["max_tokens"] = settings.MaxOutputTokens;
             var openai = OpenAITranslator.ToOpenAI(anthropic, baseUrl.IndexOf("openai.com", StringComparison.OrdinalIgnoreCase) >= 0);
             var streaming = (bool?)anthropic["stream"] == true;
 
@@ -215,7 +218,7 @@ namespace ClaudeCodeVS.Core.Providers
                 upstream.Headers.TryAddWithoutValidation("api-key", settings.ApiKey); // Azure OpenAI
             }
 
-            using (var response = await _client.SendAsync(upstream, HttpCompletionOption.ResponseHeadersRead, _stop.Token).ConfigureAwait(false))
+            using (var response = await Client(settings).SendAsync(upstream, HttpCompletionOption.ResponseHeadersRead, _stop.Token).ConfigureAwait(false))
             {
                 if (!response.IsSuccessStatusCode)
                 {
@@ -285,7 +288,22 @@ namespace ClaudeCodeVS.Core.Providers
             _stop.Cancel();
             try { _listener?.Stop(); }
             catch (SocketException) { }
-            _client.Dispose();
+            _client?.Dispose();
+        }
+
+        /// <summary>El cliente depende del proxy y del certificado configurados; se rehace si cambian.</summary>
+        private HttpClient Client(ProviderSettings settings)
+        {
+            var key = settings.UseProxy + "|" + settings.CaCertificateFile;
+            lock (_stop)
+            {
+                if (_client != null && _clientKey == key) return _client;
+                var client = _handler != null ? new HttpClient(_handler, false) : new HttpClient(ProviderHttp.CreateHandler(settings), true);
+                client.Timeout = Timeout.InfiniteTimeSpan;
+                _client = client;
+                _clientKey = key;
+                return client;
+            }
         }
     }
 
@@ -294,7 +312,7 @@ namespace ClaudeCodeVS.Core.Providers
     {
         public static async Task<List<string>> ListAsync(ProviderSettings settings, CancellationToken ct, HttpMessageHandler handler = null)
         {
-            using (var client = handler == null ? new HttpClient() : new HttpClient(handler, false))
+            using (var client = handler == null ? new HttpClient(ProviderHttp.CreateHandler(settings), true) : new HttpClient(handler, false))
             using (var request = new HttpRequestMessage(HttpMethod.Get, settings.ModelsUrl))
             {
                 client.Timeout = TimeSpan.FromSeconds(15);

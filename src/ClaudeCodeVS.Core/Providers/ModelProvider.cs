@@ -22,6 +22,15 @@ namespace ClaudeCodeVS.Core.Providers
         public string BaseUrl { get; set; } = "";
         public string Model { get; set; } = "";
         public string ApiKey { get; set; } = "";
+        /// <summary>Usar el proxy del sistema para llegar al servidor. Por defecto se va directo (red interna).</summary>
+        public bool UseProxy { get; set; }
+        /// <summary>Autoridad de certificación interna (PEM o DER) si el servidor usa HTTPS con certificado propio.</summary>
+        public string CaCertificateFile { get; set; } = "";
+        /// <summary>Límite de tokens de cada respuesta; 0: el que pida Claude Code. Los servidores con poco contexto lo necesitan.</summary>
+        public int MaxOutputTokens { get; set; }
+
+        /// <summary>Nombre del servidor, para excluirlo del proxy.</summary>
+        public string ServerHost => Uri.TryCreate(BaseUrl, UriKind.Absolute, out var uri) ? uri.Host : null;
 
         public bool IsClaude => Kind == ProviderKind.Claude;
 
@@ -137,6 +146,20 @@ namespace ClaudeCodeVS.Core.Providers
                 token = string.IsNullOrEmpty(provider.ApiKey) ? "no-key" : provider.ApiKey;
             }
             environment["ANTHROPIC_BASE_URL"] = url;
+            if (!provider.UseProxy)
+            {
+                // El servidor del modelo (o el puente local) se alcanza directamente, aunque el equipo tenga proxy.
+                var hosts = new[] { "localhost", "127.0.0.1", provider.Kind == ProviderKind.AnthropicCompatible ? provider.ServerHost : null };
+                foreach (var name in new[] { "NO_PROXY", "no_proxy" })
+                {
+                    var current = environment.TryGetValue(name, out var value) ? value : "";
+                    var list = current.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(h => h.Trim()).ToList();
+                    list.AddRange(hosts.Where(h => !string.IsNullOrEmpty(h) && !list.Contains(h, StringComparer.OrdinalIgnoreCase)));
+                    environment[name] = string.Join(",", list);
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(provider.CaCertificateFile)) environment["NODE_EXTRA_CA_CERTS"] = provider.CaCertificateFile;
+            if (provider.MaxOutputTokens > 0) environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = provider.MaxOutputTokens.ToString();
             // Una clave de API tiene prioridad sobre la sesión de la cuenta (ANTHROPIC_AUTH_TOKEN no: el CLI enviaba la sesión).
             environment["ANTHROPIC_API_KEY"] = token;
             if (!string.IsNullOrEmpty(provider.Model))

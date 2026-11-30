@@ -25,6 +25,9 @@ namespace ClaudeCodeVS
                 BaseUrl = options.ProviderUrl ?? "",
                 Model = options.ProviderModel ?? "",
                 ApiKey = options.ProviderKey,
+                UseProxy = options.ProviderUseProxy,
+                CaCertificateFile = options.ProviderCaCertificate ?? "",
+                MaxOutputTokens = options.ProviderMaxOutputTokens,
             };
             ModelProvider.Current = settings;
             PrepareProviderConfig();

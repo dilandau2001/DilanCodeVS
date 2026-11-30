@@ -359,6 +359,29 @@
     model.type = 'text';
     model.setAttribute('list', 'providerModelList');
     model.placeholder = 'Choose or type the model id';
+    const details = view.card.appendChild(el('details', 'advanced'));
+    details.appendChild(el('summary', '', 'Company network'));
+    const advanced = (label, input) => {
+      const row = el('label', 'field');
+      row.append(label, input);
+      details.appendChild(row);
+      return input;
+    };
+    const caFile = advanced('CA certificate ', el('input'));
+    caFile.type = 'text';
+    caFile.placeholder = 'Path to the internal CA (.pem), only for HTTPS with a company certificate';
+    const maxTokens = advanced('Max output tokens ', el('input'));
+    maxTokens.type = 'text';
+    maxTokens.placeholder = '0 = default; e.g. 8192 if the server has a small context';
+    const useProxy = el('input');
+    useProxy.type = 'checkbox';
+    const proxyRow = el('label');
+    proxyRow.append(useProxy, ' Reach the server through the system proxy (off: direct)');
+    details.appendChild(proxyRow);
+    caFile.value = saved.caFile || '';
+    maxTokens.value = saved.maxTokens || '';
+    useProxy.checked = !!saved.useProxy;
+    if (saved.caFile || saved.maxTokens || saved.useProxy) details.open = true;
     const list = view.card.appendChild(el('datalist'));
     list.id = 'providerModelList';
     const status = view.card.appendChild(el('small', 'providerStatus'));
@@ -372,13 +395,17 @@
     const toggle = () => {
       const claude = kindOf() === 'Claude';
       for (const input of [url, key, model]) input.closest('label').hidden = claude;
+      details.hidden = claude;
       status.textContent = claude ? 'Uses Claude Code with your subscription, as before.' :
         kindOf() === 'OpenAICompatible' ? 'Requests go through a local bridge that translates to the OpenAI API. Paid APIs bill your key.' :
         'Claude Code talks to this server directly. Local models need a large context (64k tokens or more) set in the server.';
     };
     preset.onchange = () => { url.value = presets.find(p => p.id === preset.value).url; model.value = ''; list.textContent = ''; toggle(); };
     toggle();
-    const message = () => ({ tab: tab.id, kind: kindOf(), url: url.value, key: key.value, model: model.value });
+    const message = () => ({
+      tab: tab.id, kind: kindOf(), url: url.value, key: key.value, model: model.value,
+      caFile: caFile.value, maxTokens: parseInt(maxTokens.value, 10) || 0, useProxy: useProxy.checked
+    });
 
     view.button('List models', () => {
       status.textContent = 'Asking the server…';
