@@ -143,7 +143,8 @@ namespace ClaudeCodeVS.Core.Cli
 
             // Copias de seguridad de los ficheros editados, para poder deshacer cambios.
             info.EnvironmentVariables["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "1";
-            if (!_options.AllowApiKey) Billing.UseSubscriptionOnly(info.EnvironmentVariables);
+            // Claude con la suscripción, u otro proveedor con su propia dirección y clave.
+            Providers.ModelProvider.Apply(info.EnvironmentVariables, _options.AllowApiKey);
             _process = Process.Start(info);
             _ = Task.Run(ReadLoopAsync);
         }

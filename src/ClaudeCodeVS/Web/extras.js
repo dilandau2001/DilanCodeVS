@@ -176,6 +176,7 @@
   // ---------- uso y límites ----------
   const limitNames = { five_hour: '5-hour limit', seven_day: 'Weekly limit', seven_day_opus: 'Weekly Opus', seven_day_sonnet: 'Weekly Sonnet' };
   function showUsage() {
+    if (claudeOnly('Plan usage')) return;
     const tab = current();
     control('get_usage').then(r => {
       const view = card(tab, 'usage', 'Usage' + (r.subscription_type ? ' · ' + r.subscription_type + ' plan' : ''));
@@ -255,6 +256,7 @@
 
   // ---------- Remote Control ----------
   function remoteControl() {
+    if (claudeOnly('Remote Control')) return;
     const tab = current();
     const view = card(tab, 'remote', 'Remote Control');
     view.card.appendChild(el('div', '', 'Lets you follow and drive this conversation from claude.ai/code or the Claude app. The conversation is sent to claude.ai while it is on.'));
@@ -326,10 +328,92 @@
     view.show();
   }
 
+  // ---------- proveedor del modelo ----------
+  let provider = { kind: 'Claude', label: 'Claude' }, providerModels = null;
+  const presets = [
+    { id: 'claude', label: 'Claude (your Claude account)', kind: 'Claude', url: '' },
+    { id: 'lmstudio', label: 'LM Studio (local)', kind: 'AnthropicCompatible', url: 'http://localhost:1234' },
+    { id: 'ollama', label: 'Ollama (local)', kind: 'AnthropicCompatible', url: 'http://localhost:11434' },
+    { id: 'openai', label: 'OpenAI', kind: 'OpenAICompatible', url: 'https://api.openai.com/v1' },
+    { id: 'anthropic', label: 'Other server with the Anthropic API', kind: 'AnthropicCompatible', url: '' },
+    { id: 'custom', label: 'Other server with the OpenAI API', kind: 'OpenAICompatible', url: '' },
+  ];
+  function showProvider(saved) {
+    const tab = current();
+    const view = card(tab, 'provider', 'Model provider');
+    const field = (label, input) => {
+      const row = el('label', 'field');
+      row.append(label, input);
+      view.card.appendChild(row);
+      return input;
+    };
+    const preset = field('Provider ', el('select'));
+    for (const p of presets) preset.add(new Option(p.label, p.id));
+    const url = field('Server ', el('input'));
+    url.type = 'text';
+    url.placeholder = 'http://localhost:1234';
+    const key = field('API key ', el('input'));
+    key.type = 'password';
+    key.placeholder = saved.hasKey ? 'Saved (leave empty to keep it)' : 'Not needed for local servers';
+    const model = field('Model ', el('input'));
+    model.type = 'text';
+    model.setAttribute('list', 'providerModelList');
+    model.placeholder = 'Choose or type the model id';
+    const list = view.card.appendChild(el('datalist'));
+    list.id = 'providerModelList';
+    const status = view.card.appendChild(el('small', 'providerStatus'));
+    const kindOf = () => presets.find(p => p.id === preset.value).kind;
+
+    const match = presets.find(p => p.kind === saved.kind && p.url && p.url === saved.url)
+      || presets.find(p => p.kind === saved.kind && !p.url && p.kind !== 'Claude') || presets[0];
+    preset.value = saved.kind === 'Claude' ? 'claude' : match.id;
+    url.value = saved.url || match.url;
+    model.value = saved.model || '';
+    const toggle = () => {
+      const claude = kindOf() === 'Claude';
+      for (const input of [url, key, model]) input.closest('label').hidden = claude;
+      status.textContent = claude ? 'Uses Claude Code with your subscription, as before.' :
+        kindOf() === 'OpenAICompatible' ? 'Requests go through a local bridge that translates to the OpenAI API. Paid APIs bill your key.' :
+        'Claude Code talks to this server directly. Local models need a large context (64k tokens or more) set in the server.';
+    };
+    preset.onchange = () => { url.value = presets.find(p => p.id === preset.value).url; model.value = ''; list.textContent = ''; toggle(); };
+    toggle();
+    const message = () => ({ tab: tab.id, kind: kindOf(), url: url.value, key: key.value, model: model.value });
+
+    view.button('List models', () => {
+      status.textContent = 'Asking the server…';
+      handlers.providerModels = m => {
+        if (m.error) { status.textContent = m.error; return; }
+        list.textContent = '';
+        for (const id of m.models) list.appendChild(new Option(id, id));
+        status.textContent = m.models.length + ' model(s). Choose one in the Model box.';
+        if (!model.value && m.models.length === 1) model.value = m.models[0];
+      };
+      send('providerModels', message());
+    });
+    view.button('Save', () => {
+      if (kindOf() !== 'Claude' && !model.value.trim()) { status.textContent = 'Choose a model first.'; return; }
+      send('providerSave', message());
+      view.card.remove();
+    }, true);
+    if (saved.hasKey) view.button('Forget the key', () => { send('providerSave', Object.assign(message(), { key: '', clearKey: true })); view.card.remove(); });
+    view.show();
+  }
+  handlers.provider = m => showProvider(m);
+
+  function claudeOnly(what) {
+    if (provider.kind === 'Claude') return false;
+    note(current(), what + ' is only available with the Claude provider.');
+    return true;
+  }
+
   // ---------- primer arranque ----------
   const settings = handlers.settings;
   handlers.settings = m => {
     settings(m);
+    provider = { kind: m.provider || 'Claude', label: m.providerLabel || 'Claude' };
+    $('provider').hidden = provider.kind === 'Claude';
+    $('provider').textContent = provider.label;
     if (!m.cliMissing) return;
     setTimeout(() => {
       const tab = current();
@@ -345,8 +429,10 @@
   };
 
   // ---------- menú ----------
+  $('provider').onclick = () => send('providerGet', { tab: current().id });
   menuItems.push(
     null,
+    ['Model provider…', () => send('providerGet', { tab: current().id })],
     ['Usage and limits', showUsage],
     ['Agents and background tasks', () => showAgents(current())],
     ['My prompts', showPrompts],

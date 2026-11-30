@@ -45,6 +45,7 @@ namespace ClaudeCodeVS
             package.SelectionChanged += OnSelectionChanged;
             VSColorTheme.ThemeChanged += OnThemeChanged;
             ChangeReview.Instance.Changed += PostPending;
+            package.ProviderChanged += OnProviderChanged;
             if (_primary) ConnectVoice();
         }
 
@@ -185,6 +186,8 @@ namespace ClaudeCodeVS
                 folder = _package.Host.WorkspaceFolder,
                 allowBypass = options.AllowBypassPermissions,
                 cliMissing = ClaudeLocator.Find(options.ClaudePath) == null,
+                provider = ClaudeCodeVS.Core.Providers.ModelProvider.Current.Kind.ToString(),
+                providerLabel = ClaudeCodeVS.Core.Providers.ModelProvider.Current.Label,
             });
         }
 
@@ -448,6 +451,7 @@ namespace ClaudeCodeVS
         public void Dispose()
         {
             ChangeReview.Instance.Changed -= PostPending;
+            _package.ProviderChanged -= OnProviderChanged;
             if (_primary)
             {
                 DisconnectVoice();

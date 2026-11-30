@@ -61,8 +61,7 @@ namespace ClaudeCodeVS
             var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (DictionaryEntry variable in System.Environment.GetEnvironmentVariables()) result[(string)variable.Key] = (string)variable.Value;
             foreach (var variable in extra) result[variable.Key] = variable.Value;
-            if (!allowApiKey)
-                foreach (var name in Billing.ApiKeyVariables) result.Remove(name);
+            ClaudeCodeVS.Core.Providers.ModelProvider.Apply(result, allowApiKey);
             return result;
         }
 

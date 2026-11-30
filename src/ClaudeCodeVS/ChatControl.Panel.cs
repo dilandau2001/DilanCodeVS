@@ -196,6 +196,11 @@ namespace ClaudeCodeVS
                 case "options":
                     _package.ShowOptionPage(typeof(ClaudeOptions));
                     break;
+                case "providerGet":
+                case "providerModels":
+                case "providerSave":
+                    await HandleProviderAsync(type, tab, message);
+                    break;
                 case "customization":
                     ChangeCustomization(tab, (string)message["action"], (string)message["path"]);
                     break;
@@ -381,7 +386,7 @@ namespace ClaudeCodeVS
                 RedirectStandardError = true,
                 StandardOutputEncoding = System.Text.Encoding.UTF8,
             };
-            if (subscriptionOnly) Billing.UseSubscriptionOnly(info.EnvironmentVariables);
+            if (subscriptionOnly) ClaudeCodeVS.Core.Providers.ModelProvider.Apply(info.EnvironmentVariables, false);
             info.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
             using (var process = Process.Start(info))
             {

@@ -33,6 +33,26 @@ Requirements: Claude Code CLI signed in, and the WebView2 Runtime (included in W
 | Next / previous change to review | `Ctrl+Shift+Alt+J` / `Ctrl+Shift+Alt+K` |
 | Another chat window | Tools > Claude: New Chat Window |
 
+## Model provider
+
+By default the extension uses Claude Code with your Claude account. In `⋯` > Model provider (or the button with the model name in the header) you can switch to another model; Claude Code keeps doing the agent work (tools, permissions, edits, review marks) with that model:
+
+| Provider | Server | How |
+|---|---|---|
+| LM Studio | `http://localhost:1234` | Anthropic API, direct |
+| Ollama | `http://localhost:11434` | Anthropic API, direct |
+| Other Anthropic-compatible server or gateway | your address | direct |
+| OpenAI, Azure OpenAI, vLLM, llama.cpp and other OpenAI-compatible servers | your address (`/v1`) | through a local bridge that translates the API |
+
+- **List models** asks the server for its models; choose one. It is used for everything, including subagents, suggestions and inline chat.
+- The API key is stored encrypted for your Windows user (DPAPI). Local servers do not need one.
+- With another provider the CLI runs with its own config folder (`%LOCALAPPDATA%\ClaudeCodeVS\provider-config`) that never contains your Claude login, so the Claude session is not sent to other servers. Your `settings.json`, `CLAUDE.md`, skills, agents, commands and rules are copied there; conversations are kept separately per provider.
+- The bridge listens only on 127.0.0.1 and requires a random token, so other programs cannot use your key through it.
+- Local models need a large context: load them with at least 64k tokens (in LM Studio: `lms load <model> -c 65536`). Claude Code's instructions and tools alone take many thousands of tokens.
+- Plan usage, Remote Control and Claude in Chrome only work with Claude. Paid APIs (OpenAI…) bill your key.
+
+Verified: Claude Code reading a file with a tool and answering, with Gemma 4 12B in LM Studio both directly and through the OpenAI bridge; and that another provider receives its own key and not the Claude session (automated tests).
+
 ## Voice
 
 Speech is transcribed on your computer with Whisper; audio is not sent anywhere and the temporary file is deleted after each phrase. Nothing extra ships in the VSIX: the first time, choose a model in the voice settings and download it (from huggingface.co, checked by SHA-256, stored in `%LOCALAPPDATA%\ClaudeCodeVS\models`).

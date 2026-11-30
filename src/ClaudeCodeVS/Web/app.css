@@ -52,7 +52,7 @@ textarea { width: 100%; resize: vertical; padding: 6px; }
 #attachments img { height: 48px; border: 1px solid var(--border); margin-bottom: 6px; cursor: pointer; }
 [hidden] { display: none !important; }
 body { position: relative; }
-input[type=text], nav input { font: inherit; color: var(--fg); background: var(--input); border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; }
+input[type=text], input[type=password], nav input { font: inherit; color: var(--fg); background: var(--input); border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; }
 #sessions > input { width: calc(100% - 16px); margin: 6px 8px; }
 .row { display: flex; gap: 6px; align-items: center; }
 .row > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -94,5 +94,9 @@ label.hunk { font-weight: 600; margin-top: 8px; }
 .bar div { height: 100%; background: var(--accent); }
 .bar div.high { background: #e05252; }
 .card .section { display: block; margin-top: 8px; }
+.card label.field { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+.card label.field[hidden] { display: none; }
+.card label.field > select, .card label.field > input { flex: 1; min-width: 0; margin: 0; }
+#provider { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); border-color: var(--accent); }
 #sessionRows .group { display: block; padding: 6px 10px 2px; color: var(--muted); }
 #sessionRows > button { margin: 6px 10px; }

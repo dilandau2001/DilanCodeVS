@@ -50,6 +50,7 @@ namespace ClaudeCodeVS
             // Otra cuenta: el CLI y el historial usan esa carpeta. Se hereda por todos los procesos que lance.
             if (!string.IsNullOrWhiteSpace(Options.ConfigFolder))
                 Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", Environment.ExpandEnvironmentVariables(Options.ConfigFolder.Trim()));
+            ApplyProvider();
             Host = await VsIdeHost.CreateAsync(this);
             Server = new IdeServer(Host) { Log = message => Debug.WriteLine("[Claude Code] " + message) };
             Server.Tools.AddRange(await AgentTools.CreateAsync(this, Host));
@@ -200,7 +201,7 @@ namespace ClaudeCodeVS
             };
             foreach (KeyValuePair<string, string> variable in Server.TerminalEnvironment)
                 info.EnvironmentVariables[variable.Key] = variable.Value;
-            if (!Options.AllowApiKey) Billing.UseSubscriptionOnly(info.EnvironmentVariables);
+            ClaudeCodeVS.Core.Providers.ModelProvider.Apply(info.EnvironmentVariables, Options.AllowApiKey);
             Process.Start(info)?.Dispose();
         }
 
@@ -225,6 +226,7 @@ namespace ClaudeCodeVS
                 _selectionTimer?.Stop();
                 InlineSuggestion.Shutdown();
                 _voice?.Dispose();
+                _bridge?.Dispose();
                 Server?.Dispose();
                 foreach (var file in _temporaryFiles)
                 {
@@ -238,6 +240,35 @@ namespace ClaudeCodeVS
 
     public sealed class ClaudeOptions : DialogPage
     {
+        [Category("Model provider"), DisplayName("Provider")]
+        [Description("Claude: your Claude account, as before. AnthropicCompatible: a server with the Anthropic API (LM Studio, Ollama, gateways). OpenAICompatible: a server with the OpenAI API (OpenAI, Azure, vLLM...). Easier to set from the panel (⋯ > Model provider).")]
+        public ClaudeCodeVS.Core.Providers.ProviderKind Provider { get; set; }
+
+        [Category("Model provider"), DisplayName("Server address")]
+        [Description("For example http://localhost:1234 (LM Studio), http://localhost:11434 (Ollama) or https://api.openai.com/v1.")]
+        public string ProviderUrl { get; set; } = "";
+
+        [Category("Model provider"), DisplayName("Model")]
+        [Description("Model id on that server, for example google/gemma-4-12b-qat. Used for everything, including subagents and suggestions.")]
+        public string ProviderModel { get; set; } = "";
+
+        /// <summary>Cifrada con DPAPI; se cambia desde el panel.</summary>
+        [Browsable(false)]
+        public string ProviderKeyProtected { get; set; } = "";
+
+        internal string ProviderKey
+        {
+            get => SecretStore.Unprotect(ProviderKeyProtected);
+            set => ProviderKeyProtected = SecretStore.Protect(value);
+        }
+
+        protected override void OnApply(PageApplyEventArgs e)
+        {
+            base.OnApply(e);
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (e.ApplyBehavior == ApplyKind.Apply) ClaudeCodePackage.Instance?.ApplyProvider();
+        }
+
         [Category("Claude Code"), DisplayName("claude.exe path")]
         [Description("Empty: searched in PATH, ~/.local/bin, npm and the VS Code extension.")]
         public string ClaudePath { get; set; } = "";

@@ -1,7 +1,7 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
-    <Identity Id="ClaudeCodeVS.Community" Version="0.8.0" Language="es-ES" Publisher="dilandau" />
+    <Identity Id="ClaudeCodeVS.Community" Version="0.9.0" Language="es-ES" Publisher="dilandau" />
     <DisplayName>Claude Code for Visual Studio (unofficial)</DisplayName>
     <Description xml:space="preserve">Claude Code chat panel, change review in the editor and agent tools. Unofficial project, not affiliated with Anthropic.</Description>
   </Metadata>

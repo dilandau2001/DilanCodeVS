@@ -24,7 +24,8 @@ namespace ClaudeCodeVS.Core.Cli
             var name = new StringBuilder();
             foreach (var c in workingDirectory.TrimEnd('\\', '/'))
                 name.Append(c < 128 && char.IsLetterOrDigit(c) ? c : '-');
-            return Path.Combine(claudeHome ?? IdeServer.ClaudeHome, "projects", name.ToString());
+            // Los otros proveedores guardan sus conversaciones en su propia carpeta.
+            return Path.Combine(claudeHome ?? Providers.ModelProvider.Home(IdeServer.ClaudeHome), "projects", name.ToString());
         }
 
         public static IReadOnlyList<SessionSummary> List(string workingDirectory, int max = 30, string claudeHome = null)

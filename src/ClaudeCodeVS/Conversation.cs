@@ -169,6 +169,7 @@ namespace ClaudeCodeVS
                 ?? throw new InvalidOperationException("claude.exe was not found. Set its path in Tools > Options > Claude Code.");
 
             _session?.Dispose();
+            ClaudeCodePackage.PrepareProviderConfig();
             var session = new ClaudeSession(new ClaudeSessionOptions
             {
                 ExecutablePath = executable,
