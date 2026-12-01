@@ -6,6 +6,8 @@ $msbuild = & $vswhere -latest -prerelease -products * -requires Microsoft.Compon
 if (-not $msbuild) { throw "No se encontró MSBuild de Visual Studio." }
 & $msbuild "$PSScriptRoot\src\DilanCodeVS.Voice\DilanCodeVS.Voice.csproj" /restore /p:Configuration=$Configuration /v:minimal /nologo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# The generated manifest is not always rebuilt incrementally: without this a new version can be packed with the old number.
+Remove-Item "$PSScriptRoot\src\DilanCodeVS\obj\$Configuration\net472\extension.vsixmanifest", "$PSScriptRoot\src\DilanCodeVS\bin\$Configuration\net472\extension.vsixmanifest" -ErrorAction SilentlyContinue
 & $msbuild "$PSScriptRoot\src\DilanCodeVS\DilanCodeVS.csproj" /restore /p:Configuration=$Configuration /v:minimal /nologo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Get-ChildItem "$PSScriptRoot\src\DilanCodeVS\bin\$Configuration" -Recurse -Filter *.vsix | Select-Object -ExpandProperty FullName
