@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2
+
+- Hovering an error or warning squiggle shows **Fix with Dilan** and **Explain with Dilan** in its tooltip.
+- "Fix with Dilan" appears higher in the light bulb of lines with errors or warnings.
+
 ## 1.2.1
 
 - Light bulb (Ctrl+.) > **Dilan** on any method, property, class or selection: explain, edit with instructions, add documentation, write unit tests, simplify, find bugs, suggest better names and add to chat. Before, Dilan only appeared on lines with errors or warnings.

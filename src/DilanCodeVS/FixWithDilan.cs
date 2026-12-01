@@ -70,7 +70,7 @@ namespace DilanCodeVS
                         var package = DilanCodePackage.Instance;
                         package?.Run(() => package.AskAsync(explain));
                     }),
-                }, null, SuggestedActionSetPriority.Medium);
+                }, null, SuggestedActionSetPriority.High);
             }
 
             public bool TryGetTelemetryId(out Guid telemetryId)
