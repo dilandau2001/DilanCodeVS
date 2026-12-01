@@ -3,7 +3,7 @@
   <Metadata>
     <Identity Id="DilanCode.VisualStudio" Version="1.2.0" Language="en-US" Publisher="Dilandau" />
     <DisplayName>Dilan Code for Visual Studio</DisplayName>
-    <Description xml:space="preserve">AI coding agent for Visual Studio: chat panel, change review in the editor and agent tools. Works with your Claude account (Claude Code) or with other providers and local models. Unofficial project, not affiliated with Anthropic.</Description>
+    <Description xml:space="preserve">AI coding agent for Visual Studio: chat panel, change review in the editor and agent tools. Works with any model: local models, company servers, API keys, and optionally your Claude subscription through Claude Code. Unofficial project, not affiliated with Anthropic.</Description>
     <License>LICENSE.txt</License>
     <ReleaseNotes>CHANGELOG.md</ReleaseNotes>
     <Icon>Resources\Dilan128.png</Icon>
