@@ -90,6 +90,7 @@ Everything of the extension carries the Dilan icon. The main menu is **Extension
 | Explain, fix, tests, document, simplify, review, names, adapt pasted code, conditional breakpoint | Editor context menu (Dilan: …) and its Dilan submenu |
 | Explain an identifier | Link in the hover tooltip |
 | Fix an error or warning | Light bulb > "Fix with Dilan" (or "Explain"); Error List context menu |
+| Explain, edit, document, test, simplify, review or rename the method, property or class at the caret, or the selection | Light bulb (`Ctrl+.`) > Dilan: name > the action |
 | Exception while debugging | Bar above the editor: "Ask Dilan" / "Fix with Dilan" |
 | Failing tests | Test Explorer context menu |
 | Review, commit message, merge conflicts | Git Changes menus, or Extensions > Dilan > Tests and Git |

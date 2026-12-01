@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Light bulb (Ctrl+.) > **Dilan** on any method, property, class or selection: explain, edit with instructions, add documentation, write unit tests, simplify, find bugs, suggest better names and add to chat. Before, Dilan only appeared on lines with errors or warnings.
+
 ## 1.2.0
 
 - The built-in agent now does almost everything Claude Code does:

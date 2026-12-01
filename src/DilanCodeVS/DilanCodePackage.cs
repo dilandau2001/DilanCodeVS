@@ -175,6 +175,16 @@ namespace DilanCodeVS
             window.Chat.Mention(selection.FilePath, selection.IsEmpty ? (int?)null : selection.StartLine, endLine);
         }
 
+        /// <summary>Mentions lines of a file in the chat (light bulb > Dilan > Add to chat).</summary>
+        internal async Task MentionAsync(string path, int startLine, int endLine)
+        {
+            if (Server.ClientCount > 0)
+                await Server.NotifyAtMentionedAsync(path, startLine, endLine);
+            var window = await ShowPanelAsync();
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            window.Chat.Mention(path, startLine, endLine);
+        }
+
         internal async Task OpenTerminalAsync(string resumeSessionId = null)
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync();
