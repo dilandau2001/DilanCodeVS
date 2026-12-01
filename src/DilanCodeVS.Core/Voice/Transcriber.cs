@@ -22,6 +22,8 @@ namespace DilanCodeVS.Core.Voice
     {
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
         private readonly Process _process;
+        // Written without a byte order mark, whatever the console encoding of Visual Studio is.
+        private readonly StreamWriter _input;
 
         public Transcriber(string executable, string modelPath, string language)
         {
@@ -36,6 +38,7 @@ namespace DilanCodeVS.Core.Voice
                 RedirectStandardOutput = true,
                 StandardOutputEncoding = new UTF8Encoding(false),
             });
+            _input = new StreamWriter(_process.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = false };
         }
 
         public bool IsRunning => !_process.HasExited;
@@ -46,8 +49,8 @@ namespace DilanCodeVS.Core.Voice
             try
             {
                 // In base64 so it does not depend on the console encoding with non-ASCII paths.
-                await _process.StandardInput.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(wavPath))).ConfigureAwait(false);
-                await _process.StandardInput.FlushAsync().ConfigureAwait(false);
+                await _input.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(wavPath))).ConfigureAwait(false);
+                await _input.FlushAsync().ConfigureAwait(false);
                 var line = await _process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
                 if (line == null) throw new InvalidOperationException("The voice helper stopped unexpectedly.");
                 var answer = JObject.Parse(line);

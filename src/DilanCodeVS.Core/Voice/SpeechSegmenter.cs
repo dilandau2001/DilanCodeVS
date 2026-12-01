@@ -20,6 +20,8 @@ namespace DilanCodeVS.Core.Voice
         private readonly Queue<short[]> _preRoll = new Queue<short[]>();
         private readonly List<short> _utterance = new List<short>();
         private readonly List<short> _pending = new List<short>();
+        // Everything heard since the last reset, for a manual send when no phrase was detected.
+        private readonly List<short> _heard = new List<short>();
         private double _noise = 100;
         private int _loud;
         private int _quiet;
@@ -29,7 +31,20 @@ namespace DilanCodeVS.Core.Voice
         /// <summary>Silence that ends the phrase.</summary>
         public int SilenceMilliseconds { get; set; } = 1200;
         public int MaximumSeconds { get; set; } = 60;
-        public double MinimumLevel { get; set; } = 350;
+        /// <summary>
+        /// Lowest level (RMS of a 20 ms window) that counts as voice, besides three times the background noise.
+        /// Headsets with a low gain give speech of about 200-500.
+        /// </summary>
+        public double MinimumLevel { get; set; } = 150;
+
+        /// <summary>Loudest window since the last reset, to tell the user when the microphone hears nothing.</summary>
+        public double PeakLevel { get; private set; }
+
+        /// <summary>Estimated background noise.</summary>
+        public double NoiseLevel => _noise;
+
+        // Quietest level heard, rising only very slowly: unlike _noise, quiet speech does not raise it.
+        private double _floor = double.MaxValue;
         public bool Speaking => _speaking;
 
         public event Action<short[]> Utterance;
@@ -51,8 +66,22 @@ namespace DilanCodeVS.Core.Voice
             if (_speaking) Finish();
         }
 
+        /// <summary>
+        /// For a manual send (second press) when no phrase was detected: what was heard since the last reset,
+        /// if something was clearly louder than the background noise; null if it was only silence.
+        /// </summary>
+        public short[] TakeHeard()
+        {
+            var floor = _floor == double.MaxValue ? 0 : _floor;
+            var heard = PeakLevel > Math.Max(60, floor * 4) && _heard.Count >= MinimumVoiceWindows * Window ? _heard.ToArray() : null;
+            Reset();
+            return heard;
+        }
+
         public void Reset()
         {
+            _heard.Clear();
+            PeakLevel = 0;
             _preRoll.Clear();
             _utterance.Clear();
             _pending.Clear();
@@ -63,6 +92,9 @@ namespace DilanCodeVS.Core.Voice
         private void Process(short[] window)
         {
             var level = Math.Sqrt(window.Average(s => (double)s * s));
+            if (level > PeakLevel) PeakLevel = level;
+            _floor = level < _floor ? level : _floor * 0.999 + level * 0.001;
+            if (_heard.Count < MaximumSeconds * SampleRate) _heard.AddRange(window);
             var loud = level > Math.Max(MinimumLevel, _noise * 3);
             if (!_speaking)
             {

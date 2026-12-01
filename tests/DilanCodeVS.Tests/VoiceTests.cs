@@ -63,6 +63,37 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public void Segmenter_hears_a_headset_with_low_gain()
+        {
+            // Measured: a gaming headset gives a background of about 5; quiet speech of a few hundred.
+            var segmenter = new SpeechSegmenter { SilenceMilliseconds = 600 };
+            var utterances = new List<short[]>();
+            segmenter.Utterance += utterances.Add;
+
+            Feed(segmenter, 5, 1000);
+            Feed(segmenter, 250, 900);
+            Feed(segmenter, 5, 700);
+
+            Assert.Single(utterances);
+        }
+
+        [Fact]
+        public void Manual_send_takes_quiet_speech_but_not_silence()
+        {
+            var segmenter = new SpeechSegmenter();
+            Feed(segmenter, 5, 1000);
+            Feed(segmenter, 100, 1500);   // below the voice threshold, well above the noise
+            Assert.False(segmenter.Speaking);
+            var heard = segmenter.TakeHeard();
+            Assert.NotNull(heard);
+            Assert.InRange(heard.Length / (double)SpeechSegmenter.SampleRate, 2.4, 2.6);
+
+            Feed(segmenter, 5, 2000);
+            Assert.InRange(segmenter.PeakLevel, 4, 6);
+            Assert.Null(segmenter.TakeHeard());
+        }
+
+        [Fact]
         public async Task Download_installs_only_a_file_with_the_expected_hash()
         {
             var folder = Path.Combine(Path.GetTempPath(), "voice-test-" + Guid.NewGuid().ToString("N"));

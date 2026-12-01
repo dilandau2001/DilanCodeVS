@@ -112,6 +112,19 @@ namespace DilanCodeVS
             return false;
         }
 
+        /// <summary>A test project (or one in a solution) that uses xUnit v3.</summary>
+        private static bool UsesXunitV3(string path)
+        {
+            try
+            {
+                var projects = path.EndsWith("proj", StringComparison.OrdinalIgnoreCase)
+                    ? new[] { path }
+                    : Directory.GetFiles(Path.GetDirectoryName(path), "*.csproj", SearchOption.AllDirectories);
+                return projects.Any(p => File.ReadAllText(p).IndexOf("xunit.v3", StringComparison.OrdinalIgnoreCase) >= 0);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return false; }
+        }
+
         private static ProcessStartInfo Redirected(string file, IEnumerable<string> args, string folder) => new ProcessStartInfo
         {
             FileName = file,
@@ -163,6 +176,7 @@ namespace DilanCodeVS
             await System.Threading.Tasks.TaskScheduler.Default;
 
             var runs = Math.Max(1, Math.Min(repeat, 100));
+            var testingPlatform = target.SdkStyle && UsesTestingPlatform(target.Folder);
             JObject report = null;
             for (var run = 1; run <= runs; run++)
             {
@@ -175,11 +189,18 @@ namespace DilanCodeVS
                     if (target.SdkStyle)
                     {
                         args.Add("test");
-                        if (UsesTestingPlatform(target.Folder))
+                        if (testingPlatform)
                         {
+                            // Without --report-trx: it needs the TrxReport extension, which many projects (xUnit v3) do not
+                            // have. The console summary is read instead.
                             args.AddRange(new[] { target.Path.EndsWith("proj", StringComparison.OrdinalIgnoreCase) ? "--project" : "--solution", target.Path,
-                                "--report-trx", "--results-directory", results });
-                            if (filter != null) args.AddRange(new[] { "--filter", "FullyQualifiedName~" + filter });
+                                "--no-ansi", "--results-directory", results });
+                            if (filter != null)
+                            {
+                                // xUnit v3 has its own filters; MSTest and NUnit accept the VSTest syntax.
+                                if (UsesXunitV3(target.Path)) args.AddRange(new[] { "--filter-method", "*" + filter + "*" });
+                                else args.AddRange(new[] { "--filter", "FullyQualifiedName~" + filter });
+                            }
                         }
                         else
                         {
@@ -197,11 +218,12 @@ namespace DilanCodeVS
 
                     var (code, output) = await ExecuteAsync(info, ct);
                     var files = Directory.GetFiles(results, "*.trx", SearchOption.AllDirectories);
-                    report = Merge(files.Select(f => TrxReport.Parse(File.ReadAllText(f))));
+                    var fromConsole = testingPlatform && files.Length == 0 ? TestConsoleReport.Parse(output) : null;
+                    report = fromConsole ?? Merge(files.Select(f => TrxReport.Parse(File.ReadAllText(f))));
                     report["exitCode"] = code;
                     report["run"] = run;
                     // Without a report it is usually a build or argument failure: the output is returned.
-                    if (files.Length == 0 || (code != 0 && (int)report["failed"] == 0))
+                    if ((files.Length == 0 && fromConsole == null) || (code != 0 && (int)report["failed"] == 0))
                         report["outputTail"] = output.Length > 6000 ? output.Substring(output.Length - 6000) : output;
                     if (code != 0) break;
                 }

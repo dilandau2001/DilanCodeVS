@@ -56,7 +56,7 @@ namespace DilanCodeVS
             _timeout = new DispatcherTimer { Interval = NoSpeechTimeout };
             _timeout.Tick += (s, e) =>
             {
-                if (!_segmenter.Speaking) Stop("Voice: nothing heard.");
+                if (!_segmenter.Speaking) Stop(NothingHeard());
             };
             _unload = new DispatcherTimer { Interval = UnloadAfter };
             _unload.Tick += (s, e) =>
@@ -118,8 +118,20 @@ namespace DilanCodeVS
             if (Listening)
             {
                 // Second press: send what was said now (or turn continuous listening off).
-                if (!_continuous && _segmenter.Speaking) _segmenter.Flush();
-                else Stop();
+                if (_continuous) Stop();
+                else if (_segmenter.Speaking) _segmenter.Flush();
+                else
+                {
+                    // No phrase was detected (a quiet microphone): send what was heard, if anything.
+                    var peak = _segmenter.PeakLevel;
+                    var heard = _segmenter.TakeHeard();
+                    if (heard == null) Stop(NothingHeard(peak));
+                    else
+                    {
+                        Stop();
+                        _package.Run(() => TranscribeAsync(heard, false));
+                    }
+                }
                 return;
             }
             if (!VoiceModels.IsInstalled(ModelFor(options.VoiceModel)))
@@ -133,6 +145,17 @@ namespace DilanCodeVS
             _segmenter.Reset();
             _muted = false;
             _package.Run(() => OpenMicrophoneAsync(options.VoiceMicrophone));
+        }
+
+        /// <summary>Why nothing was sent, with what the user can check.</summary>
+        private string NothingHeard(double? peak = null)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var microphone = string.IsNullOrEmpty(_package.Options.VoiceMicrophone) ? "the Windows default microphone" : _package.Options.VoiceMicrophone;
+            var level = peak ?? _segmenter.PeakLevel;
+            return level < 60
+                ? $"Voice: nothing heard from {microphone} (loudest sound {level:N0}). Check that it is the microphone you talk into: right-click 🎤 > Microphone, or Settings > Voice."
+                : $"Voice: nothing was understood as speech (loudest sound {level:N0}). Talk a bit louder or closer to the microphone, and press again to send.";
         }
 
         private async Task OpenMicrophoneAsync(string name)

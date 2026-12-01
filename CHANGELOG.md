@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.5
+
+- runTests works with Microsoft.Testing.Platform projects without the TrxReport extension (for example xUnit v3): the results are read from the test output, and filters use the syntax of xUnit v3.
+- About, README and Marketplace page say clearly that the Claude Code CLI is the agent engine for every provider, and that a Claude account is only needed for the Claude provider.
+
+## 1.0.4
+
+- Voice: microphones with a low gain (such as gaming headsets) are heard: lower speech threshold, and pressing again sends what was said even when no phrase was detected. When nothing is heard it says so and how to choose the microphone.
+
 ## 1.0.3
 
 - New package identity `DilanCode.VisualStudio` (publisher Dilandau): uninstall earlier builds before installing it. Settings and data are kept.

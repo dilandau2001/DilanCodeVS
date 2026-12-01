@@ -18,8 +18,8 @@ Use it with your **Claude account** (Claude Code) or with **other providers and 
 ## Requirements
 
 - Visual Studio 2022 17.14 or Visual Studio 2026.
-- The **Claude Code CLI** installed: it is the agent behind every provider ([setup guide](https://code.claude.com/docs/en/setup)).
-- For the Claude provider, a Claude plan that includes Claude Code (Pro, Max, Team or Enterprise). Other providers need their own API key, except local servers.
+- The **Claude Code CLI** (`claude.exe`, free to install; [setup guide](https://code.claude.com/docs/en/setup)). It is the agent engine that reads files, runs tools and edits code, also when the model comes from another provider. Claude Desktop is not needed.
+- A Claude account or subscription only for the Claude provider (Pro, Max, Team or Enterprise). Other providers need their own API key, except local servers, which need nothing.
 - WebView2 Runtime (included in Windows 11).
 
 ## Getting started

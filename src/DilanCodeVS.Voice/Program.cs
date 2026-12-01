@@ -17,12 +17,16 @@ internal static class Program
             var language = args.Length > 1 ? args[1] : "auto";
             using (var factory = WhisperFactory.FromPath(args[0]))
             {
+                // Read as UTF-8 (a byte order mark is skipped), not with the encoding of the console.
+                var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false), true);
                 string line;
-                while ((line = Console.ReadLine()) != null)
+                while ((line = input.ReadLine()) != null)
                 {
                     try
                     {
-                        var path = Encoding.UTF8.GetString(Convert.FromBase64String(line));
+                        // Only base64 characters: anything else added by the caller (spaces, marks) is ignored.
+                        var base64 = new string(Array.FindAll(line.ToCharArray(), c => char.IsLetterOrDigit(c) && c < 128 || c == '+' || c == '/' || c == '='));
+                        var path = Encoding.UTF8.GetString(Convert.FromBase64String(base64));
                         var text = new StringBuilder();
                         var detected = language;
                         // The initial prompt biases the spelling of "Dilan" (and "Claude") and the punctuation.

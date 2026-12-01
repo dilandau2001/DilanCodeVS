@@ -46,7 +46,8 @@ namespace DilanCodeVS
             version.SetResourceReference(TextBlock.ForegroundProperty, EnvironmentColors.SystemGrayTextBrushKey);
             text.Children.Add(version);
             Paragraph(text, "An AI coding agent inside Visual Studio: chat panel, change review in the editor, inline suggestions, voice and agent tools that build, test and debug your solution.");
-            Paragraph(text, "It works with your Claude account or with other providers and local models (LM Studio, Ollama, OpenAI, Gemini and more). The agent behind every provider is the Claude Code CLI.");
+            Paragraph(text, "It works with your Claude account or with other providers and local models (LM Studio, Ollama, OpenAI, Gemini and more).");
+            Paragraph(text, "Requirement: the Claude Code command line tool (claude.exe, free to install). It is the agent engine that reads files, runs tools and edits code, also when the model comes from another provider. A Claude account or subscription is only needed for the Claude provider; Claude Desktop is not needed.");
             Paragraph(text, "Unofficial community project, not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.");
 
             var links = new TextBlock { Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };

@@ -12,7 +12,7 @@ It was called "Claude Code for Visual Studio" until version 0.9. From 1.0.3 it i
 
 Close Visual Studio and double-click `src\DilanCodeVS\bin\Release\net472\DilanCodeVS.vsix`. To uninstall: Extensions > Manage Extensions.
 
-Requirements: Claude Code CLI installed (and signed in, for the Claude provider), and the WebView2 Runtime (included in Windows 11). When changing the version number, delete `bin` and `obj` before building.
+Requirements: the Claude Code CLI (`claude.exe`, free to install; it is the agent engine for every provider, also local models), the WebView2 Runtime (included in Windows 11) and, only for the Claude provider, a Claude account. Claude Desktop is not needed. When changing the version number, delete `bin` and `obj` before building.
 
 ## Getting started
 
