@@ -172,9 +172,20 @@
 
   // ---------- usage and limits ----------
   const limitNames = { five_hour: '5-hour limit', seven_day: 'Weekly limit', seven_day_opus: 'Weekly Opus', seven_day_sonnet: 'Weekly Sonnet' };
+  let builtInEngine = false;
   function showUsage() {
-    if (claudeOnly('Plan usage')) return;
     const tab = current();
+    if (builtInEngine) {
+      // The built-in agent has no plan: it reports the tokens of this conversation.
+      control('get_usage').then(r => {
+        const view = card(tab, 'usage', 'Usage · ' + (r.model || 'model'));
+        view.card.appendChild(el('div', '', `This conversation: ${(r.session?.input_tokens || 0).toLocaleString()} input and ${(r.session?.output_tokens || 0).toLocaleString()} output tokens.`));
+        view.button('Context breakdown', () => { if (!tab.busy) ui.ask(tab, '/context', [], false); });
+        view.show();
+      }, failed(tab));
+      return;
+    }
+    if (claudeOnly('Plan usage')) return;
     control('get_usage').then(r => {
       const view = card(tab, 'usage', 'Usage' + (r.subscription_type ? ' · ' + r.subscription_type + ' plan' : ''));
       let shown = 0;
@@ -276,7 +287,8 @@
     else send('importPrefs', prefs);
     provider = { kind: m.provider || 'Claude', label: m.providerLabel || 'Claude' };
     const builtIn = m.engine === 'native';
-    ui.hiddenItems = new Set(builtIn ? ['New in a git worktree', 'Remote Control…', 'Usage and limits', 'Agents and background tasks'] : []);
+    builtInEngine = builtIn;
+    ui.hiddenItems = new Set(builtIn ? ['Remote Control…'] : []);
     $('terminal').hidden = builtIn;
     if (builtIn && provider.kind === 'Claude') {
       setTimeout(() => {

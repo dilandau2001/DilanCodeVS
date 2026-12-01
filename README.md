@@ -71,14 +71,24 @@ Extensions > Dilan > Settings > General > **Agent engine** chooses who runs conv
 
 The built-in agent works with LM Studio, Ollama, company servers and API keys (OpenAI, Gemini, Mistral, the Anthropic API...), not with a Claude account (that only works through Claude Code). It has:
 
-- Tools with the same names and inputs as Claude Code: `Read`, `Glob`, `Grep`, `Edit`, `MultiEdit`, `Write`, `PowerShell` and `TodoWrite`, plus every Visual Studio tool (build, tests, debugger, Roslyn, coverage, UI automation...).
-- Permission modes (ask before edits, edit automatically, plan, auto, bypass), permission cards with diffs and accepting some blocks, review marks in the editor and â†¶ to undo the changes made since a message.
-- Instructions from `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`; `/` commands from `.claude/commands`; `/compact`, `/context`, `/help` and `/btw`.
+- Tools with the same names and inputs as Claude Code: `Read`, `Glob`, `Grep`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `PowerShell` (also in the background, with `TaskOutput` and `TaskStop`), `WebFetch` (also intranet pages), `TodoWrite`, `Skill` and `Task`, plus every Visual Studio tool (build, tests, debugger, Roslyn, coverage, UI automation...).
+- **Subagents** with the `Task` tool: `general-purpose`, `Explore` (read-only) and yours from `.claude/agents` (with their `tools` and prompt). They work on their own, in the foreground or in the background, and appear in Agents and background tasks with Stop.
+- **Skills** from `.claude/skills` (user and project): listed for the model, loaded with the `Skill` tool and usable as `/name`.
+- **Hooks** of `settings.json` and plugins: `PreToolUse` (block, allow, ask or change the input), `PostToolUse`, `UserPromptSubmit`, `Stop`, `SubagentStop`, `SessionStart`, `SessionEnd`, `PreCompact` and `Notification`, with the same JSON input and output as Claude Code. Commands run in Git Bash when it is installed, otherwise in cmd.exe.
+- **MCP servers** of `.mcp.json`, `~/.claude.json` (user and local) and plugins, over stdio or HTTP, with `${VAR}` in their configuration. MCP servers shows them and turns them on and off.
+- **Permission rules** of `settings.json` (`allow`, `ask` and `deny`, such as `Bash(git status:*)`, `Edit(src/**)`, `Read(.env)`, `WebFetch(domain:...)` or `mcp__server`). Bash rules apply to PowerShell.
+- **Plugins** installed with Claude Code (`~/.claude/plugins`): their commands, skills, agents, hooks and MCP servers; disabled plugins are skipped.
+- **Output styles**: Explanatory, Learning and yours from `.claude/output-styles`.
+- **Git worktrees**: New in a git worktree creates `.claude\worktrees\<name>` on a branch `worktree-<name>`, like Claude Code.
+- Permission modes (ask before edits, edit automatically, plan, auto, bypass), permission cards with diffs and accepting some blocks, review marks in the editor and ↶ to undo the changes made since a message.
+- Instructions from `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and the `rules` folders, with `@path` imports; `/` commands from `.claude/commands`; `/compact`, `/context`, `/cost`, `/init`, `/review`, `/mcp`, `/agents`, `/skills`, `/hooks`, `/help` and `/btw`.
 - Long conversations are summarized automatically when they fill 75% of the context (65k tokens by default).
-- Conversations are saved and listed in History like Claude Code's.
+- Conversations are saved and listed in History like Claude Code's. Usage and limits shows the tokens of the conversation.
 - Inline chat, suggestions, quick fixes and next edits call the model directly.
 
-Not available with the built-in agent: Claude Code's skills, subagents, hooks, plugins, MCP servers other than Visual Studio, output styles, git worktrees, Remote Control, plan usage, the Claude Code terminal and updating or diagnosing the CLI. The chat hides those actions.
+Not available with the built-in agent, because they are services of Claude Code or of Anthropic: Remote Control, plan usage and limits, Claude in Chrome, web search (`WebSearch` runs on Anthropic's servers; `WebFetch` does work), the Claude Code terminal and updating or diagnosing the CLI. The chat hides those actions. Old SSE MCP servers are not supported (HTTP and stdio are).
+
+Hooks, MCP servers and permission rules come from the solution's `.claude` folder and `.mcp.json` too, so they run only after you trust the solution, as with Claude Code.
 
 Its instructions are much shorter than Claude Code's, which suits local models with a small context; small models still sometimes skip tools.
 

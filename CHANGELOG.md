@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+- The built-in agent now does almost everything Claude Code does:
+  - **Subagents** with the Task tool (general-purpose, Explore and yours from .claude/agents), in the foreground or in the background, shown in Agents and background tasks.
+  - **Skills** (Skill tool and /name), **hooks** (PreToolUse, PostToolUse, UserPromptSubmit, Stop, SubagentStop, SessionStart, SessionEnd, PreCompact, Notification), **MCP servers** over stdio and HTTP (.mcp.json, ~/.claude.json, plugins), **permission rules** of settings.json, Claude Code **plugins**, **output styles** and **git worktrees**.
+  - New tools: WebFetch, NotebookEdit, PowerShell in the background with TaskOutput and TaskStop.
+  - Rules folders and @path imports in CLAUDE.md; /cost, /init, /review, /mcp, /agents, /skills and /hooks.
+  - Usage and limits shows the tokens of the conversation.
+- Only Remote Control, plan usage, Claude in Chrome, web search and the Claude Code terminal still need Claude Code.
+
 ## 1.1.0
 
 - **Built-in agent**: Dilan works without the Claude Code CLI with LM Studio, Ollama, company servers and API keys (Settings > General > Agent engine: Auto, Claude Code or Built-in agent). It calls the model directly and has its own file, search, PowerShell and to-do tools plus all the Visual Studio tools, permission modes and cards, review marks, undo since a message, CLAUDE.md and AGENTS.md, / commands, automatic summaries of long conversations and history.

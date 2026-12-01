@@ -27,8 +27,20 @@ namespace DilanCodeVS.Core.Agent
         public string AppendSystemPrompt { get; set; }
         public IReadOnlyList<AgentTool> Tools { get; set; }
         public bool ProtectSecrets { get; set; } = true;
-        /// <summary>Folder with the user's CLAUDE.md and commands, and where conversations are saved (projects\...).</summary>
+        /// <summary>Folder with the user's CLAUDE.md, settings, skills, agents and commands, and where conversations are saved (projects\...).</summary>
         public string Home { get; set; }
+        /// <summary>Folder whose plugins\installed_plugins.json lists the Claude Code plugins to load (usually ~/.claude). Null: none.</summary>
+        public string PluginHome { get; set; }
+        /// <summary>~/.claude.json: only its MCP servers are read. Null: none.</summary>
+        public string UserConfigFile { get; set; }
+        /// <summary>Output style name; null: the outputStyle of settings.json, or the default.</summary>
+        public string OutputStyle { get; set; }
+        /// <summary>Starts the conversation in a new git worktree of the working directory.</summary>
+        public bool CreateWorktree { get; set; }
+        /// <summary>Starts the MCP servers of .mcp.json, ~/.claude.json and plugins.</summary>
+        public bool UseMcpServers { get; set; } = true;
+        /// <summary>Runs the hooks of settings.json and plugins.</summary>
+        public bool UseHooks { get; set; } = true;
         /// <summary>Tokens of context of the model; 0: 65536. The conversation is summarized at 75%.</summary>
         public int ContextWindow { get; set; }
         /// <summary>For tests: answers the model requests instead of the network.</summary>
@@ -44,8 +56,11 @@ namespace DilanCodeVS.Core.Agent
     public sealed class NativeAgentSession : IAgentSession
     {
         private const int MaxSteps = 100;
+        private const int MaxSubagentSteps = 50;
         private const string ExitPlanTool = "ExitPlanMode";
-        private static readonly string[] BuiltinCommands = { "compact", "context", "help" };
+        private const string TaskTool = "Task";
+        private const string SkillTool = "Skill";
+        private static readonly string[] BuiltinCommands = { "compact", "context", "cost", "init", "review", "mcp", "agents", "skills", "hooks", "help" };
 
         private readonly NativeAgentOptions _options;
         private readonly object _gate = new object();
@@ -54,13 +69,20 @@ namespace DilanCodeVS.Core.Agent
         private readonly List<(string messageId, Dictionary<string, string> originals)> _checkpoints = new List<(string, Dictionary<string, string>)>();
         private readonly HashSet<string> _alwaysAllowed = new HashSet<string>(StringComparer.Ordinal);
         private readonly ToolContext _context;
+        private readonly McpManager _mcp = new McpManager();
+        private readonly CancellationTokenSource _lifetime = new CancellationTokenSource();
+        private readonly JObject _totals = new JObject { ["input_tokens"] = 0, ["output_tokens"] = 0 };
+        private AgentExtensions _extensions = new AgentExtensions();
         private ModelClient _client;
         private string _sessionId;
         private string _mode;
         private string _model;
+        private string _style;
         private bool _running;
         private bool _busy;
         private bool _initSent;
+        private bool _sessionStarted;
+        private bool _worktreePending;
         private CancellationTokenSource _turn;
         private Dictionary<string, string> _currentCheckpoint;
 
@@ -69,11 +91,14 @@ namespace DilanCodeVS.Core.Agent
             _options = options;
             _mode = string.IsNullOrEmpty(options.PermissionMode) ? "default" : options.PermissionMode;
             _model = string.IsNullOrEmpty(options.Model) ? options.Provider.Model : options.Model;
+            _worktreePending = options.CreateWorktree;
             _context = new ToolContext
             {
                 WorkingDirectory = options.WorkingDirectory,
                 ProtectSecrets = options.ProtectSecrets,
                 BeforeWrite = BeforeWriteAsync,
+                TaskChanged = OnTaskChanged,
+                Summarize = (system, text, ct) => _client.CompleteAsync(system, new JArray(new JObject { ["role"] = "user", ["content"] = text }), 2048, ct),
             };
         }
 
@@ -84,31 +109,69 @@ namespace DilanCodeVS.Core.Agent
         public Func<string, Task> BeforeEdit { get; set; }
         public bool IsRunning => _running;
         public string SessionId => _sessionId;
+        public string WorkingDirectory => _options.WorkingDirectory;
         /// <summary>The conversation as sent to the model (for tests and diagnostics).</summary>
         public IReadOnlyList<JObject> Messages { get { lock (_gate) return _messages.ToList(); } }
+        public AgentExtensions Extensions => _extensions;
 
         private int ContextWindow => _options.ContextWindow > 0 ? _options.ContextWindow : 65536;
-        private IReadOnlyList<AgentTool> Tools => _options.Tools ?? BuiltinTools.All();
+
+        /// <summary>The tools of the session: the given ones, WebFetch and the others, Skill, Task and those of the MCP servers.</summary>
+        private IReadOnlyList<AgentTool> Tools
+        {
+            get
+            {
+                var tools = new List<AgentTool>(_options.Tools ?? BuiltinTools.All());
+                foreach (var tool in MoreTools.All().Concat(SessionTools()).Concat(_mcp.Tools()))
+                    if (tools.All(t => t.Name != tool.Name)) tools.Add(tool);
+                return tools;
+            }
+        }
+
+        private IEnumerable<AgentTool> SessionTools()
+        {
+            if (_extensions.Skills.Count > 0)
+                yield return new AgentTool(SkillTool,
+                    "Load a skill: instructions (and the folder of its files) for a kind of task. skill is its name from the list in the system prompt; args, optional text for it.",
+                    ToolKind.Read, AgentTool.SchemaOf("skill:string!", "args:string"), (input, context, ct) => Task.FromResult(LoadSkill(input)));
+            yield return new AgentTool(TaskTool,
+                "Start a subagent that does a task on its own with the tools and returns a report. Use it for broad searches, research and independent pieces of work. " +
+                "description: 3-5 words; prompt: the complete task (the subagent does not see this conversation); subagent_type: one of the subagents in the system prompt (default general-purpose); " +
+                "run_in_background: start it and go on, its report arrives later.",
+                ToolKind.Read, AgentTool.SchemaOf("description:string!", "prompt:string!", "subagent_type:string", "run_in_background:boolean"), null);
+        }
 
         public void Start()
         {
             _client = new ModelClient(_options.Provider, _options.Handler);
             _sessionId = !string.IsNullOrEmpty(_options.ResumeSessionId) && !_options.ForkSession ? _options.ResumeSessionId : Guid.NewGuid().ToString();
             if (!string.IsNullOrEmpty(_options.ResumeSessionId)) LoadHistory(_options.ResumeSessionId);
+            if (!_worktreePending) LoadExtensions(true);
             _running = true;
+        }
+
+        private void LoadExtensions(bool startServers)
+        {
+            _extensions = AgentExtensions.Load(_options.WorkingDirectory, _options.Home, _options.PluginHome, _options.UserConfigFile);
+            if (_style == null) _style = _options.OutputStyle ?? _extensions.OutputStyleSetting ?? "default";
+            if (startServers && _options.UseMcpServers && _extensions.McpServers.Count > 0)
+                _mcp.Start(_extensions.McpServers, _options.WorkingDirectory);
         }
 
         public Task<JObject> InitializeAsync()
         {
             var commands = new JArray(BuiltinCommands.Select(c => new JObject { ["name"] = c, ["description"] = Describe(c) }));
-            foreach (var command in Instructions.Commands(_options.WorkingDirectory, _options.Home))
+            foreach (var command in Instructions.Commands(_options.WorkingDirectory, _options.Home, _extensions.CommandFolders))
                 commands.Add(new JObject { ["name"] = command.Name, ["description"] = command.Description ?? "" });
+            foreach (var skill in _extensions.Skills)
+                if (commands.All(c => !string.Equals((string)c["name"], skill.Name, StringComparison.OrdinalIgnoreCase)))
+                    commands.Add(new JObject { ["name"] = skill.Name, ["description"] = skill.Description ?? "" });
             return Task.FromResult(new JObject
             {
                 ["commands"] = commands,
                 ["models"] = new JArray(),
-                ["output_style"] = "default",
-                ["available_output_styles"] = new JArray("default"),
+                ["output_style"] = _style ?? "default",
+                ["available_output_styles"] = new JArray(new[] { "default" }.Concat(_extensions.OutputStyles.Select(s => s.Name))),
                 ["engine"] = "native",
             });
         }
@@ -119,6 +182,13 @@ namespace DilanCodeVS.Core.Agent
             {
                 case "compact": return "Summarize the conversation to free context";
                 case "context": return "How much of the model's context is used";
+                case "cost": return "Tokens used in this conversation";
+                case "init": return "Write a CLAUDE.md with what an agent needs to know about this code base";
+                case "review": return "Review the uncommitted changes";
+                case "mcp": return "MCP servers and their state";
+                case "agents": return "Subagents the Task tool can start";
+                case "skills": return "Skills the agent can load";
+                case "hooks": return "Hooks that run on this conversation";
                 default: return "What the built-in agent can do";
             }
         }
@@ -155,7 +225,18 @@ namespace DilanCodeVS.Core.Agent
             var usage = new JObject { ["input_tokens"] = 0, ["output_tokens"] = 0 };
             try
             {
+                if (_worktreePending)
+                {
+                    _worktreePending = false;
+                    var folder = await GitWorktree.CreateAsync(_options.WorkingDirectory, _options.Clock()).ConfigureAwait(false);
+                    _options.WorkingDirectory = folder;
+                    _context.WorkingDirectory = folder;
+                    LoadExtensions(true);
+                }
+                else LoadExtensions(false);
                 SendInit();
+                await _mcp.ReadyAsync().ConfigureAwait(false);
+
                 var text = FirstText(content);
                 if (text != null && text.StartsWith("/", StringComparison.Ordinal))
                 {
@@ -166,7 +247,24 @@ namespace DilanCodeVS.Core.Agent
                         return;
                     }
                     content = new JArray(new JObject { ["type"] = "text", ["text"] = handled.text });
+                    text = handled.text;
                 }
+
+                // Hooks: SessionStart once, then UserPromptSubmit, which may block the prompt or add context.
+                if (!_sessionStarted)
+                {
+                    _sessionStarted = true;
+                    var start = await HookAsync("SessionStart", string.IsNullOrEmpty(_options.ResumeSessionId) ? "startup" : "resume",
+                        new JObject { ["source"] = string.IsNullOrEmpty(_options.ResumeSessionId) ? "startup" : "resume" }, ct).ConfigureAwait(false);
+                    if (start.Context != null) content.Add(new JObject { ["type"] = "text", ["text"] = start.Context });
+                }
+                var submit = await HookAsync("UserPromptSubmit", null, new JObject { ["prompt"] = text ?? "" }, ct).ConfigureAwait(false);
+                if (submit.Block || submit.Stop)
+                {
+                    Result("A hook blocked the prompt: " + (submit.Reason ?? submit.StopReason ?? ""), true, started, steps, usage);
+                    return;
+                }
+                if (submit.Context != null) content.Add(new JObject { ["type"] = "text", ["text"] = submit.Context });
 
                 lock (_gate)
                 {
@@ -175,6 +273,7 @@ namespace DilanCodeVS.Core.Agent
                 }
                 AddMessage(new JObject { ["role"] = "user", ["content"] = content }, messageId);
 
+                var stopHookActive = false;
                 while (steps < MaxSteps)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -183,7 +282,8 @@ namespace DilanCodeVS.Core.Agent
                     steps++;
 
                     var assistantId = Guid.NewGuid().ToString();
-                    var message = await _client.StreamAsync(Request(), e => Emit(new JObject
+                    var tools = Tools;
+                    var message = await _client.StreamAsync(Request(tools), e => Emit(new JObject
                     {
                         ["type"] = "stream_event",
                         ["event"] = e,
@@ -191,8 +291,7 @@ namespace DilanCodeVS.Core.Agent
                         ["parent_tool_use_id"] = null,
                         ["uuid"] = Guid.NewGuid().ToString(),
                     }), ct).ConfigureAwait(false);
-                    foreach (var key in new[] { "input_tokens", "output_tokens" })
-                        usage[key] = (int)usage[key] + ((int?)message["usage"]?[key] ?? 0);
+                    Count(usage, message);
 
                     Emit(new JObject
                     {
@@ -202,21 +301,30 @@ namespace DilanCodeVS.Core.Agent
                         ["parent_tool_use_id"] = null,
                         ["uuid"] = assistantId,
                     });
-                    // Thinking stays out of the history: servers differ in how (and whether) they accept it back.
-                    var kept = new JArray(message["content"].OfType<JObject>().Where(b => (string)b["type"] == "text" || (string)b["type"] == "tool_use"));
-                    if (kept.Count == 0) kept.Add(new JObject { ["type"] = "text", ["text"] = "(no answer)" });
+                    var kept = Kept(message);
                     AddMessage(new JObject { ["role"] = "assistant", ["content"] = kept }, assistantId);
 
                     var said = string.Concat(kept.Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
                     if (said.Trim().Length > 0) lastText = said;
                     var calls = kept.OfType<JObject>().Where(b => (string)b["type"] == "tool_use").ToList();
-                    if (calls.Count == 0) break;
+                    if (calls.Count == 0)
+                    {
+                        // A Stop hook may send the agent back to work, once.
+                        var stop = await HookAsync("Stop", null, new JObject { ["stop_hook_active"] = stopHookActive }, ct).ConfigureAwait(false);
+                        if (stop.Block && !stopHookActive && !stop.Stop)
+                        {
+                            stopHookActive = true;
+                            AddMessage(new JObject { ["role"] = "user", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = "Stop hook: " + (stop.Reason ?? "continue") }) }, Guid.NewGuid().ToString());
+                            continue;
+                        }
+                        break;
+                    }
 
                     var results = new JArray();
                     foreach (var call in calls)
                     {
                         ct.ThrowIfCancellationRequested();
-                        results.Add(await RunToolAsync(call, ct).ConfigureAwait(false));
+                        results.Add(await RunToolAsync(call, tools, null, ct).ConfigureAwait(false));
                     }
                     var resultsId = Guid.NewGuid().ToString();
                     Emit(new JObject
@@ -236,6 +344,10 @@ namespace DilanCodeVS.Core.Agent
             {
                 Result("", false, started, steps, usage, "interrupted");
             }
+            catch (StopTurnException ex)
+            {
+                Result(ex.Message, false, started, steps, usage);
+            }
             catch (Exception ex) when (ex is ModelException || ex is HttpRequestException || ex is IOException || ex is JsonException || ex is InvalidOperationException)
             {
                 var message = ex is HttpRequestException ? "Could not reach the model server (" + _options.Provider.BaseUrl + "): " + Inner(ex) : ex.Message;
@@ -251,6 +363,29 @@ namespace DilanCodeVS.Core.Agent
                     _currentCheckpoint = null;
                 }
             }
+        }
+
+        private sealed class StopTurnException : Exception
+        {
+            public StopTurnException(string message) : base(message) { }
+        }
+
+        private void Count(JObject usage, JObject message)
+        {
+            foreach (var key in new[] { "input_tokens", "output_tokens" })
+            {
+                var value = (int?)message["usage"]?[key] ?? 0;
+                if (usage != null) usage[key] = (int)usage[key] + value;
+                lock (_gate) _totals[key] = (int)_totals[key] + value;
+            }
+        }
+
+        /// <summary>Thinking stays out of the history: servers differ in how (and whether) they accept it back.</summary>
+        private static JArray Kept(JObject message)
+        {
+            var kept = new JArray((message["content"] as JArray ?? new JArray()).OfType<JObject>().Where(b => (string)b["type"] == "text" || (string)b["type"] == "tool_use"));
+            if (kept.Count == 0) kept.Add(new JObject { ["type"] = "text", ["text"] = "(no answer)" });
+            return kept;
         }
 
         private static string Inner(Exception ex)
@@ -278,24 +413,33 @@ namespace DilanCodeVS.Core.Agent
             }
         }
 
-        private JObject Request()
+        private OutputStyle CurrentStyle =>
+            _style == null || _style == "default" ? null : _extensions.OutputStyles.FirstOrDefault(s => string.Equals(s.Name, _style, StringComparison.OrdinalIgnoreCase));
+
+        private string SystemPrompt(bool plan) =>
+            Instructions.SystemPrompt(_options.WorkingDirectory, _options.Home, _options.AppendSystemPrompt, plan, _options.Clock(), _extensions, CurrentStyle);
+
+        private JObject Request(IReadOnlyList<AgentTool> all = null)
         {
             var plan = _mode == "plan";
-            var tools = new JArray(Tools.Where(t => !plan || t.Kind == ToolKind.Read).Select(t => t.Definition()));
+            var tools = new JArray((all ?? Tools).Where(t => !plan || t.Kind == ToolKind.Read).Select(t => t.Definition()));
             if (plan) tools.Add(new AgentTool(ExitPlanTool, "Present your plan to the user for approval. plan is the plan in Markdown.",
                 ToolKind.Execute, AgentTool.SchemaOf("plan:string!"), null).Definition());
+            var system = SystemPrompt(plan);
             lock (_gate)
             {
                 return new JObject
                 {
                     ["model"] = _model,
-                    ["system"] = Instructions.SystemPrompt(_options.WorkingDirectory, _options.Home, _options.AppendSystemPrompt, plan, _options.Clock()),
+                    ["system"] = system,
                     ["messages"] = new JArray(_messages.Select(m => m.DeepClone())),
                     ["tools"] = tools,
-                    ["max_tokens"] = _options.Provider.MaxOutputTokens > 0 ? _options.Provider.MaxOutputTokens : 8192,
+                    ["max_tokens"] = MaxTokens,
                 };
             }
         }
+
+        private int MaxTokens => _options.Provider.MaxOutputTokens > 0 ? _options.Provider.MaxOutputTokens : 8192;
 
         private void Result(string text, bool error, Stopwatch started, int steps, JObject usage, string subtype = null)
         {
@@ -327,6 +471,7 @@ namespace DilanCodeVS.Core.Agent
                 ["model"] = _model,
                 ["permissionMode"] = _mode,
                 ["tools"] = new JArray(Tools.Select(t => t.Name)),
+                ["output_style"] = _style,
                 ["apiKeySource"] = "none",
                 ["engine"] = "native",
             });
@@ -334,9 +479,20 @@ namespace DilanCodeVS.Core.Agent
 
         private void Emit(JObject message) => MessageReceived?.Invoke(message);
 
+        // ---------- hooks ----------
+
+        private Task<HookOutcome> HookAsync(string hookEvent, string matchValue, JObject payload, CancellationToken ct)
+        {
+            if (!_options.UseHooks || _extensions.Hooks.Count == 0) return Task.FromResult(new HookOutcome());
+            payload["session_id"] = _sessionId;
+            payload["transcript_path"] = TranscriptPath;
+            payload["permission_mode"] = _mode;
+            return HookRunner.RunAsync(_extensions.Hooks, hookEvent, matchValue, payload, _options.WorkingDirectory, ct);
+        }
+
         // ---------- tools and permissions ----------
 
-        private async Task<JObject> RunToolAsync(JObject call, CancellationToken ct)
+        private async Task<JObject> RunToolAsync(JObject call, IReadOnlyList<AgentTool> tools, string parentId, CancellationToken ct)
         {
             var id = (string)call["id"];
             var name = (string)call["name"];
@@ -350,26 +506,41 @@ namespace DilanCodeVS.Core.Agent
             };
 
             if (input["_invalid_json"] != null) return Reply("The tool input was not valid JSON. Call the tool again with a JSON object.", true);
-            if (name == ExitPlanTool) return await ExitPlanAsync(input, Reply, ct).ConfigureAwait(false);
-            var tool = Tools.FirstOrDefault(t => t.Name == name);
-            if (tool == null) return Reply($"Unknown tool {name}. Available: {string.Join(", ", Tools.Select(t => t.Name))}.", true);
+            if (name == ExitPlanTool && parentId == null) return await ExitPlanAsync(input, Reply, ct).ConfigureAwait(false);
+            var tool = tools.FirstOrDefault(t => t.Name == name);
+            if (tool == null) return Reply($"Unknown tool {name}. Available: {string.Join(", ", tools.Select(t => t.Name))}.", true);
             if (_mode == "plan" && tool.Kind != ToolKind.Read) return Reply("Plan mode: you may only read. Present your plan with ExitPlanMode.", true);
 
-            if (!Allowed(tool, input))
+            var pre = await HookAsync("PreToolUse", name, new JObject { ["tool_name"] = name, ["tool_input"] = input.DeepClone() }, ct).ConfigureAwait(false);
+            if (pre.Stop) throw new StopTurnException(pre.StopReason ?? "A hook stopped the agent.");
+            if (pre.UpdatedInput != null) input = pre.UpdatedInput;
+            var rule = pre.PermissionDecision ?? _extensions.Permissions.Decide(name, input, _options.WorkingDirectory);
+            if (rule == "deny")
+                return Reply(pre.PermissionDecision != null ? "A hook denied this action: " + (pre.Reason ?? "") : "A permission rule in settings.json denies this action.", true);
+            if (rule == "ask" || (rule != "allow" && !Allowed(tool, input)))
             {
+                _ = HookAsync("Notification", null, new JObject { ["message"] = "Dilan needs your permission to use " + name }, CancellationToken.None);
                 var decision = await AskAsync(name, id, input, ct).ConfigureAwait(false);
                 if (!decision.Allow) return Reply(decision.DenyMessage ?? "The user rejected this action.", true);
                 if (decision.UpdatedInput != null) input = decision.UpdatedInput;
                 if (decision.UpdatedPermissions != null) lock (_gate) _alwaysAllowed.Add(name);
             }
 
+            ToolResult result;
             try
             {
-                var result = await tool.RunAsync(input, _context, ct).ConfigureAwait(false);
-                return Reply(result.Text, result.IsError);
+                result = name == TaskTool ? await RunSubagentAsync(input, id, ct).ConfigureAwait(false)
+                    : await tool.RunAsync(input, _context, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex) { return Reply(ex.Message, true); }
+
+            var text = result.Text;
+            var post = await HookAsync("PostToolUse", name, new JObject { ["tool_name"] = name, ["tool_input"] = input, ["tool_response"] = result.Text }, ct).ConfigureAwait(false);
+            if (post.Block) text += "\n\nPostToolUse hook: " + (post.Reason ?? "blocked");
+            if (post.Context != null) text += "\n\n" + post.Context;
+            if (post.Stop) throw new StopTurnException(post.StopReason ?? "A hook stopped the agent.");
+            return Reply(text, result.IsError);
         }
 
         private bool Allowed(AgentTool tool, JObject input)
@@ -424,6 +595,163 @@ namespace DilanCodeVS.Core.Agent
             if (BeforeEdit != null) await BeforeEdit(path).ConfigureAwait(false);
         }
 
+        // ---------- skills ----------
+
+        private ToolResult LoadSkill(JObject input)
+        {
+            var name = ((string)input["skill"] ?? "").TrimStart('/');
+            var skill = _extensions.Skills.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))
+                ?? _extensions.Skills.FirstOrDefault(s => s.Name.EndsWith(":" + name, StringComparison.OrdinalIgnoreCase));
+            if (skill == null) return ToolResult.Error($"There is no skill {name}. Available: {string.Join(", ", _extensions.Skills.Select(s => s.Name))}.");
+            var text = $"Skill {skill.Name}. Its files are in {skill.Directory} (read them with Read when it refers to them).\n\n{skill.Body}";
+            var args = (string)input["args"];
+            if (!string.IsNullOrWhiteSpace(args)) text = text.Contains("$ARGUMENTS") ? text.Replace("$ARGUMENTS", args) : text + "\n\nARGUMENTS: " + args;
+            return new ToolResult(text);
+        }
+
+        // ---------- subagents and background tasks ----------
+
+        private async Task<ToolResult> RunSubagentAsync(JObject input, string toolUseId, CancellationToken ct)
+        {
+            var type = string.IsNullOrWhiteSpace((string)input["subagent_type"]) ? AgentExtensions.GeneralAgent : (string)input["subagent_type"];
+            var definition = _extensions.Agents.FirstOrDefault(a => string.Equals(a.Name, type, StringComparison.OrdinalIgnoreCase));
+            if (definition == null) return ToolResult.Error($"There is no subagent {type}. Available: {string.Join(", ", _extensions.Agents.Select(a => a.Name))}.");
+            var prompt = (string)input["prompt"];
+            if (string.IsNullOrWhiteSpace(prompt)) return ToolResult.Error("prompt is required: the complete task for the subagent.");
+            var background = (bool?)input["run_in_background"] == true;
+            var task = new BackgroundTask
+            {
+                Id = "a" + Guid.NewGuid().ToString("N").Substring(0, 7),
+                Type = "local_agent",
+                Description = (string)input["description"] ?? definition.Name,
+            };
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(background ? _lifetime.Token : ct);
+            task.Cancel = () => { try { cts.Cancel(); } catch (ObjectDisposedException) { } };
+            _context.Background[task.Id] = task;
+            OnTaskChanged(task, "task_started");
+
+            if (background)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        task.Append(await SubagentLoopAsync(definition, prompt, null, task, cts.Token).ConfigureAwait(false));
+                        task.Finish("completed");
+                    }
+                    catch (OperationCanceledException) { task.Finish("killed"); }
+                    catch (Exception ex) { task.Append(ex.Message); task.Finish("failed"); }
+                    finally { cts.Dispose(); }
+                    OnTaskChanged(task, "task_notification");
+                    if (task.Status != "killed" && _running)
+                        Deliver($"The background agent {task.Id} ({task.Description}) finished ({task.Status}). Its report:\n\n{task.Output}");
+                });
+                return new ToolResult($"Agent started in the background with ID {task.Id}. Its report will arrive in a later message; TaskOutput reads it and TaskStop stops it.");
+            }
+            try
+            {
+                var report = await SubagentLoopAsync(definition, prompt, toolUseId, task, cts.Token).ConfigureAwait(false);
+                task.Append(report);
+                task.Finish("completed");
+                return new ToolResult(report);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                task.Finish("killed");
+                return ToolResult.Error("The subagent was stopped.");
+            }
+            catch (OperationCanceledException)
+            {
+                task.Finish("killed");
+                throw;
+            }
+            catch (Exception ex) when (ex is ModelException || ex is HttpRequestException || ex is IOException || ex is JsonException || ex is InvalidOperationException)
+            {
+                task.Finish("failed");
+                return ToolResult.Error("The subagent failed: " + ex.Message);
+            }
+            finally
+            {
+                OnTaskChanged(task, "task_notification");
+                cts.Dispose();
+            }
+        }
+
+        /// <summary>The loop of a subagent: its own conversation and prompt, the tools it may use, the permissions of the session.</summary>
+        private async Task<string> SubagentLoopAsync(SubagentDefinition definition, string prompt, string parentId, BackgroundTask task, CancellationToken ct)
+        {
+            var allowed = definition.Tools?.Select(t => t == "Bash" ? "PowerShell" : t).ToList();
+            var tools = Tools.Where(t => t.Name != TaskTool && t.Name != "TodoWrite" && t.Name != ExitPlanTool)
+                .Where(t => allowed == null || allowed.Any(a => a == t.Name || (a.StartsWith("mcp__") && t.Name.StartsWith(a.TrimEnd('*')))))
+                .Where(t => _mode != "plan" || t.Kind == ToolKind.Read)
+                .ToList();
+            var model = string.IsNullOrEmpty(definition.Model) || new[] { "inherit", "sonnet", "opus", "haiku" }.Contains(definition.Model.ToLowerInvariant())
+                ? _model : definition.Model;
+            var system = Instructions.SystemPrompt(_options.WorkingDirectory, _options.Home, null, false, _options.Clock(), basePrompt: definition.Prompt);
+            var messages = new JArray(new JObject { ["role"] = "user", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = prompt }) });
+            var report = "";
+            for (var step = 0; step < MaxSubagentSteps; step++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var message = await _client.StreamAsync(new JObject
+                {
+                    ["model"] = model,
+                    ["system"] = system,
+                    ["messages"] = messages.DeepClone(),
+                    ["tools"] = new JArray(tools.Select(t => t.Definition())),
+                    ["max_tokens"] = MaxTokens,
+                }, e => { }, ct).ConfigureAwait(false);
+                Count(null, message);
+                if (parentId != null)
+                    Emit(new JObject { ["type"] = "assistant", ["message"] = message, ["session_id"] = _sessionId, ["parent_tool_use_id"] = parentId, ["uuid"] = Guid.NewGuid().ToString() });
+                var kept = Kept(message);
+                messages.Add(new JObject { ["role"] = "assistant", ["content"] = kept });
+                var said = string.Concat(kept.Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
+                if (said.Trim().Length > 0) report = said;
+                var calls = kept.OfType<JObject>().Where(b => (string)b["type"] == "tool_use").ToList();
+                if (calls.Count == 0) break;
+                task.ToolUses += calls.Count;
+                task.LastTool = (string)calls.Last()["name"];
+                OnTaskChanged(task, "task_progress");
+                var results = new JArray();
+                foreach (var call in calls) results.Add(await RunToolAsync(call, tools, parentId ?? task.Id, ct).ConfigureAwait(false));
+                if (parentId != null)
+                    Emit(new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = results }, ["session_id"] = _sessionId, ["parent_tool_use_id"] = parentId, ["uuid"] = Guid.NewGuid().ToString() });
+                messages.Add(new JObject { ["role"] = "user", ["content"] = results });
+            }
+            await HookAsync("SubagentStop", null, new JObject { ["stop_hook_active"] = false }, CancellationToken.None).ConfigureAwait(false);
+            return report.Trim().Length > 0 ? report : "(the subagent gave no report)";
+        }
+
+        /// <summary>A message for the model from a background task: steers the running turn, or starts one.</summary>
+        private void Deliver(string text)
+        {
+            try { SendUserTextAsync(text); }
+            catch (InvalidOperationException) { }
+        }
+
+        private void OnTaskChanged(BackgroundTask task, string subtype)
+        {
+            var message = new JObject
+            {
+                ["type"] = "system",
+                ["subtype"] = subtype,
+                ["task_id"] = task.Id,
+                ["description"] = task.Description,
+                ["task_type"] = task.Type,
+                ["session_id"] = _sessionId,
+            };
+            if (subtype == "task_progress") message["last_tool_name"] = task.LastTool;
+            if (task.Type == "local_agent") message["usage"] = new JObject { ["tool_uses"] = task.ToolUses };
+            if (subtype == "task_notification")
+            {
+                message["status"] = task.Status;
+                var output = task.Output;
+                message["summary"] = output.Length > 500 ? output.Substring(output.Length - 500) : output;
+            }
+            Emit(message);
+        }
+
         // ---------- rewind ----------
 
         public async Task<JObject> RewindFilesAsync(string userMessageId, bool dryRun)
@@ -459,12 +787,26 @@ namespace DilanCodeVS.Core.Agent
 
         // ---------- commands and compaction ----------
 
+        private const string InitPrompt =
+            "Analyze this code base and create a CLAUDE.md file in the working directory (or improve the existing one) for future agents working here. Include: " +
+            "the commands to build, test (also a single test), lint and run; the high-level architecture and the structure that needs several files to understand; " +
+            "conventions that are not obvious. Keep it short: no generic advice, no lists of every file. Read README, existing CLAUDE.md, AGENTS.md and " +
+            ".cursor or .github/copilot-instructions.md rules first and include what matters from them.";
+
+        private const string ReviewPrompt =
+            "Review the uncommitted changes of this repository (git diff HEAD, and new untracked files) as an expert reviewer. Look for bugs, " +
+            "behavior changes, missing error handling, security problems, performance issues and missing tests. Report each finding with path:line, " +
+            "what is wrong and how to fix it, most important first. Do not change any file.";
+
         /// <summary>done: the command answered by itself; otherwise text is the prompt to send.</summary>
         private async Task<(bool done, string text)> CommandAsync(string text, CancellationToken ct)
         {
             var space = text.IndexOfAny(new[] { ' ', '\n' });
             var name = (space < 0 ? text.Substring(1) : text.Substring(1, space - 1)).Trim();
             var arguments = space < 0 ? "" : text.Substring(space + 1);
+            // The user's own commands win over the built-in ones of the same name (except /compact).
+            var custom = Instructions.Commands(_options.WorkingDirectory, _options.Home, _extensions.CommandFolders).FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (custom != null && name != "compact") return (false, Instructions.Expand(custom, arguments));
             switch (name)
             {
                 case "compact":
@@ -473,12 +815,36 @@ namespace DilanCodeVS.Core.Agent
                     var used = EstimateTokens(Request());
                     return (true, $"About {used:N0} of {ContextWindow:N0} tokens of context are used ({used * 100 / ContextWindow}%). " +
                                   "The conversation is summarized automatically at 75%; /compact does it now.");
+                case "cost":
+                    lock (_gate)
+                        return (true, $"This conversation used {(int)_totals["input_tokens"]:N0} input and {(int)_totals["output_tokens"]:N0} output tokens of {_model} " +
+                                      $"({_options.Provider.Label ?? _options.Provider.Kind.ToString()}). The built-in agent does not know prices.");
+                case "init":
+                    return (false, InitPrompt + (arguments.Trim().Length > 0 ? "\n\n" + arguments : ""));
+                case "review":
+                    return (false, ReviewPrompt + (arguments.Trim().Length > 0 ? "\n\nFocus: " + arguments : ""));
+                case "mcp":
+                {
+                    var lines = _mcp.Connections.Select(c => $"- {c.Name}: {c.Status}" + (c.Status == "connected" ? $" ({c.Tools.Count} tools)" : c.Error != null ? " - " + c.Error : "")).ToList();
+                    return (true, "MCP servers: visualstudio (connected, the Visual Studio tools)" + (lines.Count > 0 ? "\n" + string.Join("\n", lines) : "") +
+                                  "\nThey come from .mcp.json, ~/.claude.json and plugins.");
+                }
+                case "agents":
+                    return (true, "Subagents (Task tool):\n" + string.Join("\n", _extensions.Agents.Select(a => $"- {a.Name}: {a.Description}" + (a.Tools != null ? $" [tools: {string.Join(", ", a.Tools)}]" : ""))) +
+                                  "\nAdd your own as .md files in .claude/agents.");
+                case "skills":
+                    return (true, _extensions.Skills.Count == 0 ? "No skills. Add them as folders with a SKILL.md in .claude/skills."
+                        : "Skills:\n" + string.Join("\n", _extensions.Skills.Select(s => $"- {s.Name}: {s.Description}")));
+                case "hooks":
+                    return (true, _extensions.Hooks.Count == 0 ? "No hooks. They are configured in settings.json (hooks) and plugins."
+                        : "Hooks:\n" + string.Join("\n", _extensions.Hooks.Select(h => $"- {h.Event}{(string.IsNullOrEmpty(h.Matcher) ? "" : " [" + h.Matcher + "]")}: {h.Command}")));
                 case "help":
                     return (true, "Built-in agent (no Claude Code CLI). Tools: " + string.Join(", ", Tools.Select(t => t.Name)) +
-                                  ". Commands: /compact, /context and those in .claude/commands. Instructions are read from CLAUDE.md and AGENTS.md.");
+                                  ". Commands: /" + string.Join(", /", BuiltinCommands) + ", your commands of .claude/commands and your skills. " +
+                                  "It reads CLAUDE.md, AGENTS.md and rules, and runs the hooks, permission rules and MCP servers of your settings.");
             }
-            var command = Instructions.Commands(_options.WorkingDirectory, _options.Home).FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
-            if (command != null) return (false, Instructions.Expand(command, arguments));
+            var skill = _extensions.Skills.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (skill != null) return (false, LoadSkill(new JObject { ["skill"] = skill.Name, ["args"] = arguments }).Text);
             return (true, $"Unknown command /{name}. Try /help.");
         }
 
@@ -489,10 +855,11 @@ namespace DilanCodeVS.Core.Agent
         {
             List<JObject> older;
             List<JObject> recent;
+            var request = Request();
             lock (_gate)
             {
                 if (_messages.Count < 2) return false;
-                if (!force && EstimateTokens(Request()) < ContextWindow * 3 / 4) return false;
+                if (!force && EstimateTokens(request) < ContextWindow * 3 / 4) return false;
                 // The current turn (from its user message with text) is kept whole; what came before is summarized.
                 var start = _messages.FindLastIndex(m => (string)m["role"] == "user" && ((JArray)m["content"]).Any(b => (string)b["type"] == "text"));
                 if (force || start <= 0) start = force ? _messages.Count : Math.Max(start, 0);
@@ -500,6 +867,7 @@ namespace DilanCodeVS.Core.Agent
                 older = _messages.Take(start).ToList();
                 recent = _messages.Skip(start).ToList();
             }
+            await HookAsync("PreCompact", force ? "manual" : "auto", new JObject { ["trigger"] = force ? "manual" : "auto" }, ct).ConfigureAwait(false);
 
             var transcript = new StringBuilder();
             foreach (var message in older)
@@ -536,7 +904,7 @@ namespace DilanCodeVS.Core.Agent
             return true;
         }
 
-        private static string Cut(string text, int max) => text == null || text.Length <= max ? text ?? "" : text.Substring(0, max) + "â€¦";
+        private static string Cut(string text, int max) => text == null || text.Length <= max ? text ?? "" : text.Substring(0, max) + "...";
 
         // ---------- conversation file ----------
 
@@ -564,6 +932,7 @@ namespace DilanCodeVS.Core.Agent
                     ["sessionId"] = _sessionId,
                     ["isSidechain"] = false,
                     ["timestamp"] = DateTime.UtcNow.ToString("o"),
+                    ["cwd"] = _options.WorkingDirectory,
                     ["message"] = message,
                 };
                 lock (_gate) File.AppendAllText(path, entry.ToString(Formatting.None) + "\n", new UTF8Encoding(false));
@@ -623,18 +992,25 @@ namespace DilanCodeVS.Core.Agent
             return Task.FromResult(new JObject());
         }
 
-        public Task<JObject> McpStatusAsync() => Task.FromResult(new JObject
+        public Task<JObject> McpStatusAsync()
         {
-            ["mcpServers"] = new JArray(new JObject
+            var servers = new JArray(new JObject
             {
                 ["name"] = ClaudeSession.McpServerName,
                 ["status"] = "connected",
-                ["tools"] = new JArray(Tools.Where(t => t.Name.StartsWith("mcp__")).Select(t => new JObject { ["name"] = t.Name })),
-            }),
-        });
+                ["tools"] = new JArray(Tools.Where(t => t.Name.StartsWith("mcp__" + ClaudeSession.McpServerName + "__")).Select(t => new JObject { ["name"] = t.Name })),
+            });
+            foreach (var server in _mcp.Status()) servers.Add(server);
+            return Task.FromResult(new JObject { ["mcpServers"] = servers });
+        }
 
-        public Task<JObject> McpToggleAsync(string serverName, bool enabled) =>
-            throw new NotSupportedException("The built-in agent only has the Visual Studio tools; other MCP servers need Claude Code.");
+        public async Task<JObject> McpToggleAsync(string serverName, bool enabled)
+        {
+            if (string.Equals(serverName, ClaudeSession.McpServerName, StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException("The Visual Studio tools are always on.");
+            await _mcp.ToggleAsync(serverName, enabled).ConfigureAwait(false);
+            return new JObject();
+        }
 
         public async Task<JObject> RequestAsync(string subtype, JObject arguments = null)
         {
@@ -648,14 +1024,34 @@ namespace DilanCodeVS.Core.Agent
                     var question = new JObject { ["type"] = "text", ["text"] = "Side question (answer briefly, without tools): " + (string)arguments?["question"] };
                     if (last != null && (string)last["role"] == "user") ((JArray)last["content"]).Add(question);
                     else history.Add(new JObject { ["role"] = "user", ["content"] = new JArray(question) });
-                    var answer = await _client.CompleteAsync(Instructions.SystemPrompt(_options.WorkingDirectory, _options.Home, _options.AppendSystemPrompt, false, _options.Clock()),
-                        history, 2048, CancellationToken.None).ConfigureAwait(false);
+                    var answer = await _client.CompleteAsync(SystemPrompt(false), history, 2048, CancellationToken.None).ConfigureAwait(false);
                     return new JObject { ["response"] = answer, ["synthetic"] = false };
                 }
                 case "get_context_usage":
                     return new JObject { ["totalTokens"] = EstimateTokens(Request()), ["maxTokens"] = ContextWindow };
+                case "get_usage":
+                    lock (_gate) return new JObject { ["session"] = _totals.DeepClone(), ["model"] = _model, ["engine"] = "native" };
                 case "stop_task":
+                {
+                    if (_context.Background.TryGetValue((string)arguments?["task_id"] ?? "", out var task))
+                    {
+                        task.Cancel?.Invoke();
+                        task.Finish("killed");
+                        OnTaskChanged(task, "task_notification");
+                    }
                     return new JObject();
+                }
+                case "apply_flag_settings":
+                {
+                    var style = (string)arguments?["settings"]?["outputStyle"];
+                    if (style != null)
+                    {
+                        if (style != "default" && _extensions.OutputStyles.All(s => !string.Equals(s.Name, style, StringComparison.OrdinalIgnoreCase)))
+                            throw new InvalidOperationException("There is no output style " + style + ".");
+                        _style = style;
+                    }
+                    return new JObject();
+                }
                 default:
                     throw new NotSupportedException("Not available with the built-in agent (it needs Claude Code): " + subtype);
             }
@@ -666,8 +1062,12 @@ namespace DilanCodeVS.Core.Agent
             if (!_running) return;
             _running = false;
             lock (_gate) _turn?.Cancel();
+            _lifetime.Cancel();
+            foreach (var task in _context.Background.Values.Where(t => t.Status == "running")) task.Cancel?.Invoke();
+            if (_options.UseHooks && _extensions.Hooks.Any(h => h.Event == "SessionEnd"))
+                _ = HookAsync("SessionEnd", null, new JObject { ["reason"] = "other" }, CancellationToken.None);
+            _mcp.Dispose();
             _client?.Dispose();
         }
     }
 }
-

@@ -236,12 +236,8 @@ namespace DilanCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var provider = _package.BuiltInProvider();
-            if (UseWorktree)
-            {
-                _post("info", new { text = "The built-in agent cannot create git worktrees: this conversation uses your working copy." });
-                UseWorktree = false;
-            }
             var tools = BuiltinTools.All().Concat(BuiltinTools.FromIde(_package.Server)).ToList();
+            // The worktree is created on the first message; the init message then moves the conversation there.
             return new NativeAgentSession(new NativeAgentOptions
             {
                 Provider = provider,
@@ -249,10 +245,14 @@ namespace DilanCodeVS
                 PermissionMode = Mode,
                 ResumeSessionId = SessionId,
                 ForkSession = ForkNext,
-                AppendSystemPrompt = WorkingDirectory != null ? AgentPrompt + WorktreePrompt : AgentPrompt,
+                CreateWorktree = UseWorktree,
+                AppendSystemPrompt = UseWorktree || WorkingDirectory != null ? AgentPrompt + WorktreePrompt : AgentPrompt,
                 Tools = tools,
                 ProtectSecrets = _package.Options.ProtectSecrets,
                 Home = DilanCodeVS.Core.Providers.ModelProvider.ConfigDirectory,
+                // Plugins and MCP servers are read from the user's Claude Code configuration; never its credentials.
+                PluginHome = DilanCodeVS.Core.Ide.IdeServer.ClaudeHome,
+                UserConfigFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude.json"),
             });
         }
 

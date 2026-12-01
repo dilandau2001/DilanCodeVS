@@ -66,5 +66,58 @@ namespace DilanCodeVS.Tests
                 catch (IOException) { }
             }
         }
+
+        [Fact]
+        public async Task A_local_model_uses_a_subagent_and_a_skill()
+        {
+            if (string.IsNullOrEmpty(Model)) return;
+            var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "native-live-" + Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(folder, "src", "deep"));
+                File.WriteAllText(Path.Combine(folder, "src", "deep", "Secret.cs"), "class Secret { const string Word = \"PELICAN\"; }\n");
+                var skill = Directory.CreateDirectory(Path.Combine(folder, "home", "skills", "answer-format")).FullName;
+                File.WriteAllText(Path.Combine(skill, "SKILL.md"), "---\nname: answer-format\ndescription: How every final answer must be formatted\n---\nStart the final answer with the word RESULT: in capitals.");
+                using (var session = new NativeAgentSession(new NativeAgentOptions
+                {
+                    Provider = new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://localhost:1234", Model = Model },
+                    WorkingDirectory = folder,
+                    PermissionMode = "default",
+                    Home = Path.Combine(folder, "home"),
+                }))
+                {
+                    var messages = new BlockingCollection<JObject>();
+                    session.MessageReceived += messages.Add;
+                    session.Start();
+                    await session.SendUserTextAsync("First load the answer-format skill with the Skill tool. Then use the Task tool with subagent_type Explore " +
+                                                    "to find the value of the constant Word in this folder. Then answer.");
+                    JObject result = null;
+                    var tools = new System.Collections.Generic.List<string>();
+                    using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(6)))
+                        foreach (var message in messages.GetConsumingEnumerable(timeout.Token))
+                        {
+                            if ((string)message["type"] == "assistant")
+                                foreach (var block in message["message"]["content"].OfType<JObject>().Where(b => (string)b["type"] == "tool_use"))
+                                {
+                                    var sub = message["parent_tool_use_id"].Type != JTokenType.Null;
+                                    tools.Add((sub ? "sub:" : "") + block["name"]);
+                                    _output.WriteLine((sub ? "  subagent tool: " : "tool: ") + block["name"] + " " + block["input"]);
+                                }
+                            if ((string)message["type"] == "result") { result = message; break; }
+                        }
+                    _output.WriteLine("result: " + result["result"]);
+                    Assert.False((bool)result["is_error"], (string)result["result"]);
+                    Assert.Contains("Skill", tools);
+                    Assert.Contains("Task", tools);
+                    Assert.Contains(tools, t => t.StartsWith("sub:"));
+                    Assert.Contains("PELICAN", (string)result["result"]);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(folder, true); }
+                catch (IOException) { }
+            }
+        }
     }
 }

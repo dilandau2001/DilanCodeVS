@@ -44,8 +44,9 @@ namespace DilanCodeVS.Core.Agent
                 "Create a file or replace all its contents. For an existing file, Read it first and prefer Edit for small changes.",
                 ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "content:string!"), WriteAsync),
             new AgentTool("PowerShell",
-                "Run a Windows PowerShell command in the solution folder and return its output and exit code. Use it for git, dotnet, file operations and scripts. timeout in milliseconds (default 120000, at most 600000).",
-                ToolKind.Execute, AgentTool.SchemaOf("command:string!", "description:string", "timeout:integer"), PowerShellAsync),
+                "Run a Windows PowerShell command in the solution folder and return its output and exit code. Use it for git, dotnet, file operations and scripts. timeout in milliseconds (default 120000, at most 600000). " +
+                "run_in_background starts a long command (a server, a watcher) and returns at once; read its output with TaskOutput and stop it with TaskStop.",
+                ToolKind.Execute, AgentTool.SchemaOf("command:string!", "description:string", "timeout:integer", "run_in_background:boolean"), PowerShellAsync),
             new AgentTool("TodoWrite",
                 "Keep a to-do list for multi-step work. todos is the whole list: {content, status (pending, in_progress, completed)}.",
                 ToolKind.Read, AgentTool.SchemaOf("todos:array!"), (input, context, ct) =>
@@ -315,20 +316,8 @@ namespace DilanCodeVS.Core.Agent
             var command = (string)input["command"];
             if (string.IsNullOrWhiteSpace(command)) return ToolResult.Error("command is empty.");
             var timeout = TimeSpan.FromMilliseconds(Math.Max(1000, Math.Min((int?)input["timeout"] ?? 120000, 600000)));
-            var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-                "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -")
-            {
-                WorkingDirectory = context.WorkingDirectory,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-            };
-            info.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
-            using (var process = Process.Start(info))
+            if ((bool?)input["run_in_background"] == true) return await BackgroundAsync(command, (string)input["description"], context).ConfigureAwait(false);
+            using (var process = Process.Start(PowerShellInfo(context)))
             {
                 var output = new StringBuilder();
                 DataReceivedEventHandler collect = (s, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
@@ -358,6 +347,57 @@ namespace DilanCodeVS.Core.Agent
                 var code = process.ExitCode;
                 return new ToolResult(Shorten(text.Length == 0 ? "(no output)" : text) + (code != 0 ? $"\nExit code {code}" : ""), code != 0);
             }
+        }
+
+        private static ProcessStartInfo PowerShellInfo(ToolContext context)
+        {
+            var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -")
+            {
+                WorkingDirectory = context.WorkingDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            info.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
+            return info;
+        }
+
+        /// <summary>Starts the command and returns at once; TaskOutput reads what it prints.</summary>
+        private static async Task<ToolResult> BackgroundAsync(string command, string description, ToolContext context)
+        {
+            var process = Process.Start(PowerShellInfo(context));
+            var task = new BackgroundTask
+            {
+                Id = "b" + Guid.NewGuid().ToString("N").Substring(0, 7),
+                Type = "local_bash",
+                Description = string.IsNullOrWhiteSpace(description) ? command.Split('\n')[0].Trim() : description,
+            };
+            task.Cancel = () => Kill(process);
+            DataReceivedEventHandler collect = (s, e) => { if (e.Data != null) task.Append(e.Data + "\n"); };
+            process.OutputDataReceived += collect;
+            process.ErrorDataReceived += collect;
+            process.EnableRaisingEvents = true;
+            process.Exited += (s, e) =>
+            {
+                process.WaitForExit();
+                var code = process.ExitCode;
+                if (code != 0) task.Append($"Exit code {code}\n");
+                task.Finish(code == 0 ? "completed" : "failed");
+                context.TaskChanged?.Invoke(task, "task_notification");
+            };
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            context.Background[task.Id] = task;
+            context.TaskChanged?.Invoke(task, "task_started");
+            await process.StandardInput.WriteLineAsync("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'").ConfigureAwait(false);
+            await process.StandardInput.WriteLineAsync(command).ConfigureAwait(false);
+            process.StandardInput.Close();
+            return new ToolResult($"Command running in the background with ID {task.Id}. Read its output with TaskOutput and stop it with TaskStop.");
         }
 
         private static void Kill(Process process)

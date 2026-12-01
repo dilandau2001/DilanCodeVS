@@ -43,6 +43,13 @@ namespace DilanCodeVS.Core.Agent
         public HashSet<string> ReadFiles { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         /// <summary>The latest to-do list written by the model.</summary>
         public JArray Todos { get; set; } = new JArray();
+        /// <summary>Commands and subagents running in the background, by ID.</summary>
+        public System.Collections.Concurrent.ConcurrentDictionary<string, BackgroundTask> Background { get; } =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, BackgroundTask>(StringComparer.Ordinal);
+        /// <summary>A background task started, progressed or ended (task_started, task_progress, task_notification).</summary>
+        public Action<BackgroundTask, string> TaskChanged { get; set; }
+        /// <summary>Asks the model (system prompt, text) without tools, for WebFetch.</summary>
+        public Func<string, string, CancellationToken, Task<string>> Summarize { get; set; }
     }
 
     /// <summary>A tool the built-in agent offers to the model, with the same name and input as in Claude Code.</summary>
