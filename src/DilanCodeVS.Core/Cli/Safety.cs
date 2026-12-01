@@ -30,6 +30,9 @@ namespace DilanCodeVS.Core.Cli
             "Read(**/*.pem)", "Read(**/*.key)", "Read(**/id_rsa)", "Read(**/id_ed25519)",
         };
 
+        /// <summary>A file that usually holds secrets (.env, keys, certificates).</summary>
+        public static bool IsSecret(string path) => path != null && Secret.IsMatch(path);
+
         /// <summary>"high", "medium" or "low".</summary>
         public static string Risk(string tool, JObject input)
         {

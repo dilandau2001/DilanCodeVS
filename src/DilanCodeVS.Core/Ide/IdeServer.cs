@@ -215,6 +215,30 @@ namespace DilanCodeVS.Core.Ide
                 ["error"] = new JObject { ["code"] = code, ["message"] = message },
             }.ToString(Formatting.None), ct);
 
+        /// <summary>Standard IDE tools that the built-in agent also offers; the rest belong to the CLI's diff flow.</summary>
+        private static readonly string[] AgentStandardTools = { "getDiagnostics", "getOpenEditors", "getCurrentSelection", "openFile" };
+
+        /// <summary>Tool definitions for the built-in agent (name, description, inputSchema, readOnly).</summary>
+        public JArray AgentToolDefinitions()
+        {
+            var result = new JArray();
+            foreach (var tool in IdeToolCatalog.Describe().OfType<JObject>().Where(t => AgentStandardTools.Contains((string)t["name"])))
+            {
+                tool["readOnly"] = true;
+                result.Add(tool);
+            }
+            foreach (var tool in Tools)
+            {
+                var described = tool.Describe();
+                described["readOnly"] = tool.ReadOnly;
+                result.Add(described);
+            }
+            return result;
+        }
+
+        /// <summary>Calls a tool in process, as tools/call does for the CLI. The result has content and isError.</summary>
+        public Task<JObject> CallAsync(string name, JObject args, CancellationToken ct) => CallToolAsync(name, args ?? new JObject(), ct);
+
         private async Task<JObject> CallToolAsync(string name, JObject args, CancellationToken ct)
         {
             switch (name)

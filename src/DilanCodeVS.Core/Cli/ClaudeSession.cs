@@ -57,7 +57,7 @@ namespace DilanCodeVS.Core.Cli
     /// <summary>
     /// A CLI process in bidirectional stream-json mode: the same protocol the Agent SDK uses.
     /// </summary>
-    public sealed class ClaudeSession : IDisposable
+    public sealed class ClaudeSession : IAgentSession
     {
         public const string McpServerName = "visualstudio";
         private readonly ClaudeSessionOptions _options;

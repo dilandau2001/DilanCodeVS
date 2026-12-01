@@ -1,0 +1,382 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using DilanCodeVS.Core.Cli;
+using DilanCodeVS.Core.Ide;
+using Newtonsoft.Json.Linq;
+
+namespace DilanCodeVS.Core.Agent
+{
+    /// <summary>
+    /// Tools of the built-in agent, with the names and inputs of Claude Code so the panel (permission cards,
+    /// diffs, review marks, change summary) treats them the same way.
+    /// </summary>
+    public static class BuiltinTools
+    {
+        private const int MaxOutput = 30000;
+        private static readonly HashSet<string> SkippedFolders = new HashSet<string>(
+            new[] { ".git", ".vs", "bin", "obj", "node_modules", "packages", ".idea", "TestResults" }, StringComparer.OrdinalIgnoreCase);
+
+        public static IReadOnlyList<AgentTool> All() => new[]
+        {
+            new AgentTool("Read",
+                "Read a text file. Returns its lines numbered from 1 (cat -n format). offset is the first line (1-based) and limit the number of lines; by default up to 2000 lines. Read a file before editing it.",
+                ToolKind.Read, AgentTool.SchemaOf("file_path:string:Absolute or solution-relative path!", "offset:integer", "limit:integer"), ReadAsync),
+            new AgentTool("Glob",
+                "Find files by name pattern, such as **/*.cs or src/**/Program.cs. Returns paths, newest first. Skips bin, obj, .git and similar folders.",
+                ToolKind.Read, AgentTool.SchemaOf("pattern:string!", "path:string:Folder to search (default: the solution folder)"), GlobAsync),
+            new AgentTool("Grep",
+                "Search file contents with a .NET regular expression. output_mode: files_with_matches (default), content (matching lines with numbers) or count. glob filters files (for example *.cs). -i ignores case.",
+                ToolKind.Read, AgentTool.SchemaOf("pattern:string!", "path:string", "glob:string", "output_mode:string", "-i:boolean", "head_limit:integer"), GrepAsync),
+            new AgentTool("Edit",
+                "Replace old_string with new_string in a file. old_string must appear exactly once (include enough surrounding lines) unless replace_all is true. Read the file first.",
+                ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "old_string:string!", "new_string:string!", "replace_all:boolean"), EditAsync),
+            new AgentTool("MultiEdit",
+                "Several Edit replacements in one file, applied in order. edits is a list of {old_string, new_string, replace_all}.",
+                ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "edits:array!"), EditAsync),
+            new AgentTool("Write",
+                "Create a file or replace all its contents. For an existing file, Read it first and prefer Edit for small changes.",
+                ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "content:string!"), WriteAsync),
+            new AgentTool("PowerShell",
+                "Run a Windows PowerShell command in the solution folder and return its output and exit code. Use it for git, dotnet, file operations and scripts. timeout in milliseconds (default 120000, at most 600000).",
+                ToolKind.Execute, AgentTool.SchemaOf("command:string!", "description:string", "timeout:integer"), PowerShellAsync),
+            new AgentTool("TodoWrite",
+                "Keep a to-do list for multi-step work. todos is the whole list: {content, status (pending, in_progress, completed)}.",
+                ToolKind.Read, AgentTool.SchemaOf("todos:array!"), (input, context, ct) =>
+                {
+                    context.Todos = input["todos"] as JArray ?? new JArray();
+                    return Task.FromResult(new ToolResult("To-do list updated."));
+                }),
+        };
+
+        /// <summary>The Visual Studio tools (build, tests, debugger, Roslyn...) as tools of the built-in agent.</summary>
+        public static IEnumerable<AgentTool> FromIde(IdeServer server)
+        {
+            foreach (var definition in server.AgentToolDefinitions())
+            {
+                var name = (string)definition["name"];
+                var readOnly = (bool?)definition["readOnly"] == true;
+                yield return new AgentTool($"mcp__{ClaudeSession.McpServerName}__{name}", (string)definition["description"],
+                    readOnly ? ToolKind.Read : ToolKind.Execute, (JObject)definition["inputSchema"],
+                    async (input, context, ct) =>
+                    {
+                        var result = await server.CallAsync(name, input, ct).ConfigureAwait(false);
+                        var text = string.Join("\n", (result["content"] as JArray ?? new JArray()).Select(c => (string)c["text"]));
+                        return new ToolResult(Shorten(text), (bool?)result["isError"] == true);
+                    });
+            }
+        }
+
+        // ---------- paths ----------
+
+        public static string Resolve(ToolContext context, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("A path is required.");
+            path = path.Trim().Trim('"');
+            return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(context.WorkingDirectory, path));
+        }
+
+        private static void CheckSecret(ToolContext context, string path)
+        {
+            if (context.ProtectSecrets && Safety.IsSecret(path))
+                throw new UnauthorizedAccessException("This file may contain secrets and reading it is blocked (Settings > Protect secret files).");
+        }
+
+        // ---------- Read ----------
+
+        private static Task<ToolResult> ReadAsync(JObject input, ToolContext context, CancellationToken ct)
+        {
+            var path = Resolve(context, (string)input["file_path"]);
+            CheckSecret(context, path);
+            if (Directory.Exists(path)) return Task.FromResult(ToolResult.Error("That is a folder. Use Glob to list files."));
+            if (!File.Exists(path)) return Task.FromResult(ToolResult.Error("File not found: " + path));
+            var lines = File.ReadAllLines(path);
+            context.ReadFiles.Add(path);
+            var offset = Math.Max(1, (int?)input["offset"] ?? 1);
+            var limit = Math.Max(1, Math.Min((int?)input["limit"] ?? 2000, 5000));
+            if (lines.Length == 0) return Task.FromResult(new ToolResult("(empty file)"));
+            var text = new StringBuilder();
+            for (var i = offset - 1; i < lines.Length && i < offset - 1 + limit; i++)
+            {
+                var line = lines[i].Length > 2000 ? lines[i].Substring(0, 2000) + "…" : lines[i];
+                text.Append((i + 1).ToString().PadLeft(6)).Append('\t').Append(line).Append('\n');
+            }
+            if (offset - 1 + limit < lines.Length) text.Append($"… {lines.Length - (offset - 1 + limit)} more lines (use offset to read them)\n");
+            return Task.FromResult(new ToolResult(text.ToString()));
+        }
+
+        // ---------- Glob ----------
+
+        private static Task<ToolResult> GlobAsync(JObject input, ToolContext context, CancellationToken ct)
+        {
+            var root = string.IsNullOrWhiteSpace((string)input["path"]) ? context.WorkingDirectory : Resolve(context, (string)input["path"]);
+            if (!Directory.Exists(root)) return Task.FromResult(ToolResult.Error("Folder not found: " + root));
+            var regex = GlobRegex((string)input["pattern"]);
+            var matches = Files(root, ct).Where(f => regex.IsMatch(Relative(root, f)))
+                .Select(f => new FileInfo(f)).OrderByDescending(f => f.LastWriteTimeUtc).Take(300).Select(f => f.FullName).ToList();
+            return Task.FromResult(new ToolResult(matches.Count == 0 ? "No files found." : string.Join("\n", matches)));
+        }
+
+        /// <summary>** is any number of folders, * anything but a separator, ? one character. Without a folder part, matches the name anywhere.</summary>
+        public static Regex GlobRegex(string pattern)
+        {
+            pattern = (pattern ?? "*").Replace('\\', '/').TrimStart('/');
+            if (pattern.StartsWith("./")) pattern = pattern.Substring(2);
+            if (!pattern.Contains("/")) pattern = "**/" + pattern;
+            var regex = new StringBuilder("^");
+            for (var i = 0; i < pattern.Length; i++)
+            {
+                var c = pattern[i];
+                if (c == '*' && i + 1 < pattern.Length && pattern[i + 1] == '*')
+                {
+                    i++;
+                    if (i + 1 < pattern.Length && pattern[i + 1] == '/') { i++; regex.Append("(.*/)?"); }
+                    else regex.Append(".*");
+                }
+                else if (c == '*') regex.Append("[^/]*");
+                else if (c == '?') regex.Append("[^/]");
+                else if (c == '{')
+                {
+                    var end = pattern.IndexOf('}', i);
+                    if (end < 0) { regex.Append("\\{"); continue; }
+                    regex.Append("(" + string.Join("|", pattern.Substring(i + 1, end - i - 1).Split(',').Select(Regex.Escape)) + ")");
+                    i = end;
+                }
+                else regex.Append(Regex.Escape(c.ToString()));
+            }
+            return new Regex(regex.Append("$").ToString(), RegexOptions.IgnoreCase);
+        }
+
+        private static string Relative(string root, string file) =>
+            file.Substring(root.TrimEnd('\\', '/').Length).TrimStart('\\', '/').Replace('\\', '/');
+
+        private static IEnumerable<string> Files(string root, CancellationToken ct)
+        {
+            var pending = new Stack<string>();
+            pending.Push(root);
+            var count = 0;
+            while (pending.Count > 0 && count < 50000)
+            {
+                ct.ThrowIfCancellationRequested();
+                var directory = pending.Pop();
+                string[] files, folders;
+                try
+                {
+                    files = Directory.GetFiles(directory);
+                    folders = Directory.GetDirectories(directory);
+                }
+                catch (UnauthorizedAccessException) { continue; }
+                catch (IOException) { continue; }
+                foreach (var file in files)
+                {
+                    count++;
+                    yield return file;
+                }
+                foreach (var folder in folders)
+                    if (!SkippedFolders.Contains(Path.GetFileName(folder)) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
+                        pending.Push(folder);
+            }
+        }
+
+        // ---------- Grep ----------
+
+        private static Task<ToolResult> GrepAsync(JObject input, ToolContext context, CancellationToken ct)
+        {
+            Regex regex;
+            try
+            {
+                regex = new Regex((string)input["pattern"] ?? "", (bool?)input["-i"] == true ? RegexOptions.IgnoreCase : RegexOptions.None, TimeSpan.FromSeconds(2));
+            }
+            catch (ArgumentException ex) { return Task.FromResult(ToolResult.Error("Invalid regular expression: " + ex.Message)); }
+            var path = string.IsNullOrWhiteSpace((string)input["path"]) ? context.WorkingDirectory : Resolve(context, (string)input["path"]);
+            var mode = (string)input["output_mode"] ?? "files_with_matches";
+            var limit = (int?)input["head_limit"] ?? 200;
+            var filter = string.IsNullOrWhiteSpace((string)input["glob"]) ? null : GlobRegex((string)input["glob"]);
+            var files = File.Exists(path) ? new[] { path } : Directory.Exists(path) ? Files(path, ct) : null;
+            if (files == null) return Task.FromResult(ToolResult.Error("Not found: " + path));
+
+            var output = new List<string>();
+            foreach (var file in files)
+            {
+                if (output.Count >= limit) break;
+                if (filter != null && !filter.IsMatch(Relative(Directory.Exists(path) ? path : Path.GetDirectoryName(path), file))) continue;
+                if (context.ProtectSecrets && Safety.IsSecret(file)) continue;
+                string[] lines;
+                try
+                {
+                    var info = new FileInfo(file);
+                    if (info.Length > 2_000_000 || IsBinary(file)) continue;
+                    lines = File.ReadAllLines(file);
+                }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+                var hits = 0;
+                for (var i = 0; i < lines.Length; i++)
+                {
+                    bool match;
+                    try { match = regex.IsMatch(lines[i]); }
+                    catch (RegexMatchTimeoutException) { match = false; }
+                    if (!match) continue;
+                    hits++;
+                    if (mode == "content" && output.Count < limit)
+                        output.Add($"{file}:{i + 1}:{(lines[i].Length > 500 ? lines[i].Substring(0, 500) + "…" : lines[i])}");
+                    if (mode == "files_with_matches") break;
+                }
+                if (hits == 0) continue;
+                if (mode == "files_with_matches") output.Add(file);
+                else if (mode == "count") output.Add($"{file}:{hits}");
+            }
+            return Task.FromResult(new ToolResult(output.Count == 0 ? "No matches." : Shorten(string.Join("\n", output))));
+        }
+
+        private static bool IsBinary(string file)
+        {
+            var buffer = new byte[4096];
+            using (var stream = File.OpenRead(file))
+            {
+                var read = stream.Read(buffer, 0, buffer.Length);
+                for (var i = 0; i < read; i++) if (buffer[i] == 0) return true;
+            }
+            return false;
+        }
+
+        // ---------- Edit, MultiEdit, Write ----------
+
+        private static async Task<ToolResult> EditAsync(JObject input, ToolContext context, CancellationToken ct)
+        {
+            var path = Resolve(context, (string)input["file_path"]);
+            if (!File.Exists(path)) return ToolResult.Error("File not found: " + path + ". Use Write to create it.");
+            if (!context.ReadFiles.Contains(path)) return ToolResult.Error("Read the file before editing it.");
+            var original = File.ReadAllText(path);
+            var edits = input["edits"] as JArray ?? new JArray(input);
+            foreach (var edit in edits)
+            {
+                var old = (string)edit["old_string"] ?? "";
+                if (old.Length == 0) return ToolResult.Error("old_string is empty. Use Write to replace the whole file.");
+                if ((string)edit["new_string"] == old) return ToolResult.Error("old_string and new_string are the same.");
+                if ((bool?)edit["replace_all"] != true && Occurrences(original, old) > 1)
+                    return ToolResult.Error("old_string appears more than once. Include more surrounding lines to make it unique, or set replace_all.");
+            }
+            var normalized = (JObject)input.DeepClone();
+            normalized["file_path"] = path;
+            var preview = EditPreview.TryCreate(input["edits"] != null ? "MultiEdit" : "Edit", normalized);
+            if (preview == null) return ToolResult.Error("old_string was not found in the file. Read it again and copy the text exactly, including indentation.");
+            await WriteFileAsync(context, path, preview.Proposed).ConfigureAwait(false);
+            var (added, removed) = LineDiff.Count(original, preview.Proposed);
+            return new ToolResult($"Edited {path} (+{added} -{removed}).");
+        }
+
+        private static int Occurrences(string text, string value)
+        {
+            if (text.IndexOf(value, StringComparison.Ordinal) < 0 && text.Contains("\r\n")) value = value.Replace("\r\n", "\n").Replace("\n", "\r\n");
+            var count = 0;
+            for (var index = text.IndexOf(value, StringComparison.Ordinal); index >= 0; index = text.IndexOf(value, index + value.Length, StringComparison.Ordinal)) count++;
+            return count;
+        }
+
+        private static async Task<ToolResult> WriteAsync(JObject input, ToolContext context, CancellationToken ct)
+        {
+            var path = Resolve(context, (string)input["file_path"]);
+            var exists = File.Exists(path);
+            if (exists && !context.ReadFiles.Contains(path)) return ToolResult.Error("The file exists: Read it before replacing it.");
+            var content = (string)input["content"] ?? "";
+            await WriteFileAsync(context, path, content).ConfigureAwait(false);
+            return new ToolResult((exists ? "Replaced " : "Created ") + path + $" ({content.Split('\n').Length} lines).");
+        }
+
+        /// <summary>Keeps the byte order mark of the file, if it had one.</summary>
+        public static async Task WriteFileAsync(ToolContext context, string path, string content)
+        {
+            if (context.BeforeWrite != null) await context.BeforeWrite(path).ConfigureAwait(false);
+            var bom = false;
+            if (File.Exists(path))
+            {
+                using (var stream = File.OpenRead(path))
+                {
+                    var head = new byte[3];
+                    bom = stream.Read(head, 0, 3) == 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF;
+                }
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, content, new UTF8Encoding(bom));
+            context.ReadFiles.Add(path);
+        }
+
+        // ---------- PowerShell ----------
+
+        private static async Task<ToolResult> PowerShellAsync(JObject input, ToolContext context, CancellationToken ct)
+        {
+            var command = (string)input["command"];
+            if (string.IsNullOrWhiteSpace(command)) return ToolResult.Error("command is empty.");
+            var timeout = TimeSpan.FromMilliseconds(Math.Max(1000, Math.Min((int?)input["timeout"] ?? 120000, 600000)));
+            var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -")
+            {
+                WorkingDirectory = context.WorkingDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            info.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
+            using (var process = Process.Start(info))
+            {
+                var output = new StringBuilder();
+                DataReceivedEventHandler collect = (s, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
+                process.OutputDataReceived += collect;
+                process.ErrorDataReceived += collect;
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                // The script goes through stdin: no quoting problems and UTF-8 output.
+                await process.StandardInput.WriteLineAsync("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'").ConfigureAwait(false);
+                await process.StandardInput.WriteLineAsync(command).ConfigureAwait(false);
+                process.StandardInput.Close();
+
+                var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                process.EnableRaisingEvents = true;
+                process.Exited += (s, e) => exited.TrySetResult(true);
+                if (process.HasExited) exited.TrySetResult(true);
+                var finished = await Task.WhenAny(exited.Task, Task.Delay(timeout, ct)).ConfigureAwait(false) == exited.Task;
+                if (!finished)
+                {
+                    Kill(process);
+                    ct.ThrowIfCancellationRequested();
+                    lock (output) return ToolResult.Error($"The command did not finish in {timeout.TotalSeconds:0} s and was stopped.\n{Shorten(output.ToString())}");
+                }
+                process.WaitForExit(); // flushes the asynchronous readers
+                string text;
+                lock (output) text = output.ToString().TrimEnd();
+                var code = process.ExitCode;
+                return new ToolResult(Shorten(text.Length == 0 ? "(no output)" : text) + (code != 0 ? $"\nExit code {code}" : ""), code != 0);
+            }
+        }
+
+        private static void Kill(Process process)
+        {
+            try
+            {
+                if (process.HasExited) return;
+                using (var kill = Process.Start(new ProcessStartInfo("taskkill.exe", "/t /f /pid " + process.Id) { CreateNoWindow = true, UseShellExecute = false }))
+                    kill?.WaitForExit(5000);
+            }
+            catch (InvalidOperationException) { }
+        }
+
+        /// <summary>Keeps the start and the end of a long output.</summary>
+        public static string Shorten(string text)
+        {
+            if (text == null || text.Length <= MaxOutput) return text;
+            var half = MaxOutput / 2;
+            return text.Substring(0, half) + $"\n… [{text.Length - MaxOutput} characters omitted] …\n" + text.Substring(text.Length - half);
+        }
+    }
+}
