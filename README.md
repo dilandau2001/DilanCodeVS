@@ -1,6 +1,6 @@
 # Dilan Code for Visual Studio
 
-Visual Studio 2026 extension (also targets 2022 17.14): an AI coding agent with a chat panel, change review in the editor and agent tools. It works with your Claude account or with other providers and local models. The agent behind every provider is your own Claude Code CLI (`claude`); this is not an Anthropic product.
+Visual Studio 2026 extension (also targets 2022 17.14): an AI coding agent with a chat panel, change review in the editor and agent tools. It works with your Claude account or with other providers and local models. The agent is your own Claude Code CLI (`claude`) or, where it cannot be installed, Dilan's built-in agent; this is not an Anthropic product.
 
 It was called "Claude Code for Visual Studio" until version 0.9. From 1.0.3 it is a different package (`DilanCode.VisualStudio`): uninstall "Claude Code for Visual Studio" or earlier Dilan builds first (Extensions > Manage Extensions). Settings, voice models and conversations are kept (the data moves from `%LOCALAPPDATA%\ClaudeCodeVS` to `%LOCALAPPDATA%\DilanCodeVS` the first time it starts).
 
@@ -12,11 +12,11 @@ It was called "Claude Code for Visual Studio" until version 0.9. From 1.0.3 it i
 
 Close Visual Studio and double-click `src\DilanCodeVS\bin\Release\net472\DilanCodeVS.vsix`. To uninstall: Extensions > Manage Extensions.
 
-Requirements: the Claude Code CLI (`claude.exe`, free to install; it is the agent engine for every provider, also local models), the WebView2 Runtime (included in Windows 11) and, only for the Claude provider, a Claude account. Claude Desktop is not needed. When changing the version number, delete `bin` and `obj` before building.
+Requirements: the WebView2 Runtime (included in Windows 11). For the Claude provider, the Claude Code CLI (`claude.exe`, free to install) and a Claude account. With other providers and local models the CLI is optional: without it the built-in agent is used (see [Agent engine](#agent-engine)). Claude Desktop is not needed. When changing the version number, delete `bin` and `obj` before building.
 
 ## Getting started
 
-1. **Install Claude Code**, the agent behind every provider ([setup guide](https://code.claude.com/docs/en/setup); on Windows, in PowerShell: `irm https://claude.ai/install.ps1 | iex`). If it is missing, the chat shows a card with the guide.
+1. **Install Claude Code** if you can ([setup guide](https://code.claude.com/docs/en/setup); on Windows, in PowerShell: `irm https://claude.ai/install.ps1 | iex`). It is needed for the Claude provider. Without it Dilan uses its built-in agent with the other providers.
 2. **Choose how to use it**:
    - **With your Claude account** (Pro, Max, Team or Enterprise): Extensions > Dilan > Settings > Providers and models > Claude > **Sign in with your Claude account…**. A console opens and then your browser; Claude Code keeps the login, Dilan never sees your password. If Claude Code is not signed in, the chat also shows a **Sign in** card.
    - **With another provider or a local model**: in the same page, **Add…** a provider, paste its API key if it needs one, **Get models from the server** and **Use this provider**.
@@ -60,6 +60,27 @@ Everything of the extension carries the Dilan icon. The main menu is **Extension
 ## Settings
 
 Extensions > Dilan > Settings opens a window with the settings in blocks: **General**, **Providers and models**, **Chat panel**, **Instructions and tools**, **Claude**, **Editor**, **Automation** and **Voice**. Hovering or selecting a setting shows at the bottom what it does and its default value. Changes apply with OK or Apply. The settings are no longer in Tools > Options.
+
+## Agent engine
+
+Extensions > Dilan > Settings > General > **Agent engine** chooses who runs conversations, inline chat, suggestions, quick fixes and next edits:
+
+- **Auto** (default): Claude Code when it is installed, otherwise the built-in agent.
+- **Claude Code**: always the CLI.
+- **Built-in agent**: always Dilan's own agent, for computers where Claude Code cannot be installed. It calls the model of the provider directly.
+
+The built-in agent works with LM Studio, Ollama, company servers and API keys (OpenAI, Gemini, Mistral, the Anthropic API...), not with a Claude account (that only works through Claude Code). It has:
+
+- Tools with the same names and inputs as Claude Code: `Read`, `Glob`, `Grep`, `Edit`, `MultiEdit`, `Write`, `PowerShell` and `TodoWrite`, plus every Visual Studio tool (build, tests, debugger, Roslyn, coverage, UI automation...).
+- Permission modes (ask before edits, edit automatically, plan, auto, bypass), permission cards with diffs and accepting some blocks, review marks in the editor and â†¶ to undo the changes made since a message.
+- Instructions from `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`; `/` commands from `.claude/commands`; `/compact`, `/context`, `/help` and `/btw`.
+- Long conversations are summarized automatically when they fill 75% of the context (65k tokens by default).
+- Conversations are saved and listed in History like Claude Code's.
+- Inline chat, suggestions, quick fixes and next edits call the model directly.
+
+Not available with the built-in agent: Claude Code's skills, subagents, hooks, plugins, MCP servers other than Visual Studio, output styles, git worktrees, Remote Control, plan usage, the Claude Code terminal and updating or diagnosing the CLI. The chat hides those actions.
+
+Its instructions are much shorter than Claude Code's, which suits local models with a small context; small models still sometimes skip tools.
 
 ## Providers and models
 

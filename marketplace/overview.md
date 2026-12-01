@@ -18,7 +18,7 @@ Use it with your **Claude account** (Claude Code) or with **other providers and 
 ## Requirements
 
 - Visual Studio 2022 17.14 or Visual Studio 2026.
-- The **Claude Code CLI** (`claude.exe`, free to install; [setup guide](https://code.claude.com/docs/en/setup)). It is the agent engine that reads files, runs tools and edits code, also when the model comes from another provider. Claude Desktop is not needed.
+- For the Claude provider, the **Claude Code CLI** (`claude.exe`, free to install; [setup guide](https://code.claude.com/docs/en/setup)) and a Claude account. With other providers and local models it is optional: without it Dilan uses its built-in agent. Claude Desktop is not needed.
 - A Claude account or subscription only for the Claude provider (Pro, Max, Team or Enterprise). Other providers need their own API key, except local servers, which need nothing.
 - WebView2 Runtime (included in Windows 11).
 

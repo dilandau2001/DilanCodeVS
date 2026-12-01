@@ -241,6 +241,22 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public async Task Editor_requests_call_the_model_directly()
+        {
+            var model = new ScriptedModel();
+            model.Text("```cs\nreturn 42;\n```");
+            using (var completer = new NativeCompleter(new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://model.test", Model = "m" }, "Complete code.", model))
+            {
+                var partials = new List<string>();
+                var answer = await completer.CompleteAsync("int F() { <CURSOR/> }", CancellationToken.None, partial: partials.Add);
+                Assert.Equal("return 42;", answer);
+                Assert.NotEmpty(partials);
+                Assert.Equal("Complete code.", (string)model.Requests[0]["system"]);
+                Assert.False(model.Requests[0].ContainsKey("tools"));
+            }
+        }
+
+        [Fact]
         public void Glob_patterns_match_like_Claude_Code()
         {
             Assert.Matches(BuiltinTools.GlobRegex("**/*.cs"), "src/App/Program.cs");

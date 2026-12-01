@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- **Built-in agent**: Dilan works without the Claude Code CLI with LM Studio, Ollama, company servers and API keys (Settings > General > Agent engine: Auto, Claude Code or Built-in agent). It calls the model directly and has its own file, search, PowerShell and to-do tools plus all the Visual Studio tools, permission modes and cards, review marks, undo since a message, CLAUDE.md and AGENTS.md, / commands, automatic summaries of long conversations and history.
+- Inline chat, suggestions, quick fixes and next edits also work without the CLI.
+- Without Claude Code the chat hides what needs it (terminal, worktrees, Remote Control, plan usage, background agents) and explains how to choose a provider when the Claude account is selected.
+
 ## 1.0.5
 
 - runTests works with Microsoft.Testing.Platform projects without the TrxReport extension (for example xUnit v3): the results are read from the test output, and filters use the syntax of xUnit v3.

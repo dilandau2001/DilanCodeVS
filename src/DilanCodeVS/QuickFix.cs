@@ -27,17 +27,11 @@ namespace DilanCodeVS
     {
         private static bool _running;
 
-        public static string Executable(DilanCodePackage package, out string folder)
+        /// <summary>The trusted solution folder, or null (the user is told on the status bar).</summary>
+        public static string Folder(DilanCodePackage package)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            folder = package.Host.WorkspaceFolder;
-            if (folder == null || !package.Options.TrustedFolders.Split('|').Contains(folder, StringComparer.OrdinalIgnoreCase))
-            {
-                package.Host.Status("Dilan: open the panel and trust the folder before asking for changes in the editor.");
-                return null;
-            }
-            return ClaudeLocator.Find(package.Options.ClaudePath)
-                ?? throw new InvalidOperationException("claude.exe was not found. Install Claude Code or set its path in Extensions > Dilan > Settings > Claude.");
+            return package.TrustedFolder("asking for changes in the editor");
         }
 
         /// <param name="line">0-based line with the problem.</param>
@@ -51,8 +45,8 @@ namespace DilanCodeVS
                 return;
             }
             if (view == null || !view.TextDataModel.DocumentBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument document)) return;
-            var executable = Executable(package, out var folder);
-            if (executable == null) return;
+            var folder = Folder(package);
+            if (folder == null) return;
 
             var buffer = view.TextDataModel.DocumentBuffer;
             var before = buffer.CurrentSnapshot.GetText();
@@ -69,7 +63,7 @@ namespace DilanCodeVS
             try
             {
                 string answer;
-                using (var completer = new Completer(executable, folder, package.Options.Model, EditBlocks.SystemPrompt))
+                using (var completer = package.CreateCompleter(folder, package.Options.Model, EditBlocks.SystemPrompt))
                 using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3)))
                     answer = await completer.CompleteAsync(EditBlocks.BuildPrompt(Path.GetFileName(path), before, line + 1, lineText, problem),
                         timeout.Token, keepWarm: false, raw: true);

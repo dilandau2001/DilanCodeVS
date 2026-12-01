@@ -1,8 +1,9 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using DilanCodeVS.Core.Agent;
 using DilanCodeVS.Core.Cli;
 using DilanCodeVS.Core.Ide;
 using Microsoft.VisualStudio.Shell;
@@ -40,7 +41,7 @@ namespace DilanCodeVS
         private readonly Action<string, object> _post;
         private readonly Func<string, bool> _confirmTrust;
         private readonly Dictionary<string, PendingPermission> _permissions = new Dictionary<string, PendingPermission>();
-        private ClaudeSession _session;
+        private IAgentSession _session;
         private readonly ShellMirror _shell = new ShellMirror();
 
         public Conversation(DilanCodePackage package, Action<string, object> post, Func<string, bool> confirmTrust)
@@ -154,7 +155,7 @@ namespace DilanCodeVS
             if (_permissions.TryGetValue(id, out var pending)) pending.Answer.TrySetResult(answer);
         }
 
-        public ClaudeSession EnsureSession()
+        public IAgentSession EnsureSession()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             // An effort change asked during a turn applies when the next one starts.
@@ -165,32 +166,9 @@ namespace DilanCodeVS
             if (!_confirmTrust(folder)) return null;
             if (WorkingDirectory != null && !Directory.Exists(WorkingDirectory)) WorkingDirectory = null;
             Directory.CreateDirectory(AttachmentsFolder);
-            var executable = ClaudeLocator.Find(_package.Options.ClaudePath)
-                ?? throw new InvalidOperationException("claude.exe was not found. Install Claude Code or set its path in Extensions > Dilan > Settings > Claude.");
-
             _session?.Dispose();
             DilanCodePackage.PrepareProviderConfig();
-            var session = new ClaudeSession(new ClaudeSessionOptions
-            {
-                ExecutablePath = executable,
-                WorkingDirectory = WorkingDirectory ?? folder,
-                PermissionMode = Mode,
-                Effort = Effort,
-                ForkSession = ForkNext,
-                Worktree = UseWorktree,
-                ProtectSecrets = _package.Options.ProtectSecrets,
-                AdditionalDirectory = AttachmentsFolder,
-                Model = Model,
-                ResumeSessionId = SessionId,
-                IdePort = _package.Server.Port,
-                IdeAuthToken = _package.Server.AuthToken,
-                AppendSystemPrompt = UseWorktree || WorkingDirectory != null ? AgentPrompt + WorktreePrompt : AgentPrompt,
-                AllowBypassPermissions = _package.Options.AllowBypassPermissions,
-                AllowApiKey = _package.Options.AllowApiKey,
-                PromptSuggestions = _package.Options.PromptSuggestions,
-                // Claude in Chrome is a Claude service: with a local model it does not connect.
-                Chrome = _package.Options.ClaudeInChrome && DilanCodeVS.Core.Providers.ModelProvider.Current.IsClaude,
-            });
+            var session = _package.UsesBuiltInAgent ? CreateBuiltIn(folder) : CreateCli(folder);
             session.PermissionHandler = AskPermissionAsync;
             // Before each edit the text is saved so it can be reviewed in the editor.
             session.BeforeEdit = path => _package.JoinableTaskFactory.RunAsync(async () =>
@@ -247,9 +225,62 @@ namespace DilanCodeVS
                 {
                     commands = info["commands"], models = info["models"],
                     outputStyles = info["available_output_styles"], outputStyle = info["output_style"],
+                    engine = (string)info["engine"] ?? "cli",
                 });
             });
             return session;
+        }
+
+        /// <summary>The built-in agent: no CLI, the provider's model, the file and Visual Studio tools.</summary>
+        private IAgentSession CreateBuiltIn(string folder)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var provider = _package.BuiltInProvider();
+            if (UseWorktree)
+            {
+                _post("info", new { text = "The built-in agent cannot create git worktrees: this conversation uses your working copy." });
+                UseWorktree = false;
+            }
+            var tools = BuiltinTools.All().Concat(BuiltinTools.FromIde(_package.Server)).ToList();
+            return new NativeAgentSession(new NativeAgentOptions
+            {
+                Provider = provider,
+                WorkingDirectory = WorkingDirectory ?? folder,
+                PermissionMode = Mode,
+                ResumeSessionId = SessionId,
+                ForkSession = ForkNext,
+                AppendSystemPrompt = WorkingDirectory != null ? AgentPrompt + WorktreePrompt : AgentPrompt,
+                Tools = tools,
+                ProtectSecrets = _package.Options.ProtectSecrets,
+                Home = DilanCodeVS.Core.Providers.ModelProvider.ConfigDirectory,
+            });
+        }
+
+        private IAgentSession CreateCli(string folder)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var executable = _package.RequireClaude();
+            return new ClaudeSession(new ClaudeSessionOptions
+            {
+                ExecutablePath = executable,
+                WorkingDirectory = WorkingDirectory ?? folder,
+                PermissionMode = Mode,
+                Effort = Effort,
+                ForkSession = ForkNext,
+                Worktree = UseWorktree,
+                ProtectSecrets = _package.Options.ProtectSecrets,
+                AdditionalDirectory = AttachmentsFolder,
+                Model = Model,
+                ResumeSessionId = SessionId,
+                IdePort = _package.Server.Port,
+                IdeAuthToken = _package.Server.AuthToken,
+                AppendSystemPrompt = UseWorktree || WorkingDirectory != null ? AgentPrompt + WorktreePrompt : AgentPrompt,
+                AllowBypassPermissions = _package.Options.AllowBypassPermissions,
+                AllowApiKey = _package.Options.AllowApiKey,
+                PromptSuggestions = _package.Options.PromptSuggestions,
+                // Claude in Chrome is a Claude service: with a local model it does not connect.
+                Chrome = _package.Options.ClaudeInChrome && DilanCodeVS.Core.Providers.ModelProvider.Current.IsClaude,
+            });
         }
 
         private static bool IsToolResult(JObject message) =>

@@ -180,8 +180,7 @@ namespace DilanCodeVS
             await JoinableTaskFactory.SwitchToMainThreadAsync();
             var folder = Host.WorkspaceFolder
                 ?? throw new InvalidOperationException("Open a solution or folder before starting Dilan.");
-            var executable = ClaudeLocator.Find(Options.ClaudePath)
-                ?? throw new InvalidOperationException("claude.exe was not found. Install Claude Code or set its path in Extensions > Dilan > Settings > Claude.");
+            var executable = RequireClaude();
 
             var command = ClaudeSession.Quote(executable);
             if (Guid.TryParse(resumeSessionId, out var id)) command += " --resume " + id;

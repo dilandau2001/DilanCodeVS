@@ -275,6 +275,22 @@
     if (m.prefs) { Object.assign(prefs, m.prefs); applyPrefs(); }
     else send('importPrefs', prefs);
     provider = { kind: m.provider || 'Claude', label: m.providerLabel || 'Claude' };
+    const builtIn = m.engine === 'native';
+    ui.hiddenItems = new Set(builtIn ? ['New in a git worktree', 'Remote Control…', 'Usage and limits', 'Agents and background tasks'] : []);
+    $('terminal').hidden = builtIn;
+    if (builtIn && provider.kind === 'Claude') {
+      setTimeout(() => {
+        const tab = current();
+        if (!tab) return;
+        const view = card(tab, 'setup', 'Choose a provider for the built-in agent');
+        view.card.appendChild(el('div', '', 'Claude Code is not installed (or the built-in agent is selected), so Dilan uses its built-in agent. ' +
+          'It works with LM Studio, Ollama, company servers and API keys, but a Claude account only works through Claude Code. ' +
+          'Choose another provider at the bottom of the chat, or add one in Settings > Providers and models.'));
+        view.button('Providers and models…', () => send('openSettings', { page: 'providers' }), true);
+        view.show();
+      });
+      return;
+    }
     $('provider').hidden = true;
     $('provider').textContent = provider.label;
     if (!m.cliMissing) return;
@@ -282,8 +298,8 @@
       const tab = current();
       if (!tab) return;
       const view = card(tab, 'setup', 'Claude Code is not installed');
-      view.card.appendChild(el('div', '', 'This extension drives the Claude Code CLI. Install it, sign in with your Claude account, then reopen the solution. ' +
-        'If it is installed somewhere else, set its path in Settings > Claude. To use another provider instead, it still needs the CLI: it is the agent.'));
+      view.card.appendChild(el('div', '', 'The Claude Code engine is selected but the CLI is not installed. Install it and sign in with your Claude account, ' +
+        'set its path in Settings > Claude, or choose the built-in agent (Settings > General > Agent engine) to work without it with LM Studio, Ollama or API keys.'));
       const link = view.card.appendChild(el('a', '', 'Installation guide'));
       link.onclick = () => window.open('https://code.claude.com/docs/en/setup');
       view.button('Settings…', () => send('openSettings', { page: 'claude' }));

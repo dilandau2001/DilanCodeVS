@@ -88,6 +88,12 @@ namespace DilanCodeVS
 
         // ----- General -----
 
+        [Category(General), DisplayName("Agent engine")]
+        [Description("Who runs the conversations, inline chat, suggestions and fixes. Auto: Claude Code when it is installed, otherwise the built-in agent. " +
+                     "The built-in agent needs no CLI and works with LM Studio, Ollama, OpenAI-compatible servers and API keys (not with a Claude account). " +
+                     "It has the file, search, PowerShell and Visual Studio tools, permissions, undo, CLAUDE.md and / commands, but not Claude Code's skills, subagents, hooks, MCP servers, plugins or terminal.")]
+        public AgentEngine AgentEngine { get; set; }
+
         [Category(General), DisplayName("Initial permission mode")]
         [Description("How new conversations start: default (ask before edits), acceptEdits (edit automatically), plan (plan first, no changes) or auto. bypassPermissions only if it is allowed below. The mode can also be changed for each conversation in the chat.")]
         public string PermissionMode { get; set; } = "default";

@@ -188,7 +188,8 @@ namespace DilanCodeVS
                 model = options.Model,
                 folder = _package.Host.WorkspaceFolder,
                 allowBypass = options.AllowBypassPermissions,
-                cliMissing = ClaudeLocator.Find(options.ClaudePath) == null,
+                cliMissing = !_package.UsesBuiltInAgent && ClaudeLocator.Find(options.ClaudePath) == null,
+                engine = _package.UsesBuiltInAgent ? "native" : "cli",
                 provider = DilanCodeVS.Core.Providers.ModelProvider.Current.Kind.ToString(),
                 providerLabel = DilanCodeVS.Core.Providers.ModelProvider.Current.Label,
                 providers = ProvidersForChat(out var activeProvider),
@@ -361,7 +362,8 @@ namespace DilanCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var folder = _package.Host.WorkspaceFolder;
-            if (folder == null || !IsTrusted(folder) || ClaudeLocator.Find(_package.Options.ClaudePath) == null) return;
+            if (folder == null || !IsTrusted(folder)) return;
+            if (_package.UsesBuiltInAgent ? DilanCodeVS.Core.Providers.ModelProvider.Current.IsClaude : ClaudeLocator.Find(_package.Options.ClaudePath) == null) return;
             conversation.EnsureSession();
         }
         private bool IsTrusted(string folder) =>

@@ -386,8 +386,7 @@ namespace DilanCodeVS
             var folder = _package.Host.WorkspaceFolder;
             // Plugins and the configuration of a folder can run code.
             if (folder == null || !ConfirmTrust(folder)) return "";
-            var executable = ClaudeLocator.Find(_package.Options.ClaudePath)
-                ?? throw new InvalidOperationException("claude.exe was not found.");
+            var executable = _package.RequireClaude();
             var command = string.Join(" ", args.Select(ClaudeSession.Quote));
             var result = await RunAsync(executable, command, folder, !_package.Options.AllowApiKey);
             return result.output;
@@ -424,8 +423,7 @@ namespace DilanCodeVS
         private async Task OpenCliTerminalAsync(string arguments)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            var executable = ClaudeLocator.Find(_package.Options.ClaudePath)
-                ?? throw new InvalidOperationException("claude.exe was not found.");
+            var executable = _package.RequireClaude();
             Process.Start(new ProcessStartInfo("cmd.exe", $"/s /k \"{ClaudeSession.Quote(executable)} {arguments}\"")
             {
                 WorkingDirectory = _package.Host.WorkspaceFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
@@ -268,9 +268,12 @@ namespace DilanCodeVS
             }
 
             var configFolder = _options.ConfigFolder;
+            var engine = _options.AgentEngine;
             foreach (var pair in _values) pair.Key.SetValue(_options, pair.Value);
             _options.SaveSettingsToStorage();
             _providers.Save();
+            // Open conversations restart with the other engine on their next message.
+            if (engine != _options.AgentEngine) _package.ApplyProvider();
             _package.NotifySettingsChanged();
             if (!string.Equals(configFolder, _options.ConfigFolder, StringComparison.OrdinalIgnoreCase))
                 MessageBox.Show(this, "Restart Visual Studio to use the new Claude config folder.", Title, MessageBoxButton.OK, MessageBoxImage.Information);
@@ -285,3 +288,4 @@ namespace DilanCodeVS
         }
     }
 }
+

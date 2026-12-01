@@ -24,17 +24,17 @@ namespace DilanCodeVS
             if (view == null || !view.TextDataModel.DocumentBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument document))
                 return;
 
-            var folder = package.Host.WorkspaceFolder;
-            if (folder == null || !package.Options.TrustedFolders.Split('|').Contains(folder, StringComparer.OrdinalIgnoreCase))
-            {
-                package.Host.Status("Dilan: open the panel and trust the folder before using inline chat.");
-                return;
-            }
-            var executable = ClaudeLocator.Find(package.Options.ClaudePath)
-                ?? throw new InvalidOperationException("claude.exe was not found.");
+            var folder = package.TrustedFolder("using inline chat");
+            if (folder == null) return;
+            // Fails now (no CLI, or Claude without CLI) rather than after the user types the instruction.
+            var completer = package.CreateCompleter(folder, package.Options.Model, InlineEdit.SystemPrompt);
 
             var instruction = Ask(view);
-            if (string.IsNullOrWhiteSpace(instruction)) return;
+            if (string.IsNullOrWhiteSpace(instruction))
+            {
+                completer.Dispose();
+                return;
+            }
 
             // The region grows to whole lines; without a selection it is the line of the caret.
             var snapshot = view.TextSnapshot;
@@ -54,7 +54,7 @@ namespace DilanCodeVS
 
             package.Host.Status("Dilan is preparing the change…");
             string answer;
-            using (var completer = new Completer(executable, folder, package.Options.Model, InlineEdit.SystemPrompt))
+            using (completer)
             using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3)))
                 answer = await completer.CompleteAsync(prompt, timeout.Token, keepWarm: false, raw: true);
 

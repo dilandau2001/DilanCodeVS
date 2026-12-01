@@ -813,8 +813,11 @@
     const menu = $('menu');
     if (!menu.hidden) { menu.hidden = true; return; }
     menu.textContent = '';
+    // With the built-in agent the actions that need Claude Code are not offered.
+    const hidden = window.claudeUi?.hiddenItems || new Set();
     for (const item of menuItems) {
-      if (!item) { menu.appendChild(el('hr')); continue; }
+      if (!item) { if (menu.lastChild && menu.lastChild.tagName !== 'HR') menu.appendChild(el('hr')); continue; }
+      if (hidden.has(item[0])) continue;
       const row = el('div', '', item[0]);
       row.title = item[2] || menuHelp[item[0]] || '';
       row.onclick = () => { menu.hidden = true; item[1](); };

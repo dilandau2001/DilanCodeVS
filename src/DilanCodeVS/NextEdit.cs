@@ -32,8 +32,8 @@ namespace DilanCodeVS
             var view = package.Host.ActiveView();
             if (_running || view == null
                 || !view.TextDataModel.DocumentBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument document)) return;
-            var executable = QuickFix.Executable(package, out var folder);
-            if (executable == null) return;
+            var folder = QuickFix.Folder(package);
+            if (folder == null) return;
 
             var buffer = view.TextDataModel.DocumentBuffer;
             Track(buffer);
@@ -50,7 +50,7 @@ namespace DilanCodeVS
             try
             {
                 string answer;
-                using (var completer = new Completer(executable, folder, package.Options.CompletionModel, EditBlocks.SystemPrompt))
+                using (var completer = package.CreateCompleter(folder, package.Options.CompletionModel, EditBlocks.SystemPrompt))
                 using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
                     answer = await completer.CompleteAsync(prompt, timeout.Token, keepWarm: false, raw: true);
 

@@ -9,7 +9,7 @@ namespace DilanCodeVS.Core.Cli
     /// Inline code suggestions. Each request uses a clean process without tools (it carries no
     /// context) and leaves the next one started to reduce the wait.
     /// </summary>
-    public sealed class Completer : IDisposable
+    public sealed class Completer : Agent.ICompleter
     {
         private const string SystemPrompt =
             "You are a code completion engine. The user sends a file split at <CURSOR/>. " +

@@ -23,7 +23,7 @@ namespace DilanCodeVS
     internal sealed class InlineSuggestion
     {
         internal const string LayerName = "ClaudeInlineSuggestion";
-        private static Completer _completer;
+        private static DilanCodeVS.Core.Agent.ICompleter _completer;
         private static string _completerKey;
 
         private readonly IWpfTextView _view;
@@ -97,8 +97,9 @@ namespace DilanCodeVS
                 package.Host.Status("Dilan: open the panel and trust the folder before asking for suggestions.");
                 return;
             }
-            var executable = ClaudeLocator.Find(package.Options.ClaudePath);
-            if (executable == null) return;
+            var builtIn = package.UsesBuiltInAgent;
+            var executable = builtIn ? "built-in:" + DilanCodeVS.Core.Providers.ModelProvider.Current.Label : ClaudeLocator.Find(package.Options.ClaudePath);
+            if (executable == null || builtIn && DilanCodeVS.Core.Providers.ModelProvider.Current.IsClaude) return;
 
             var snapshot = _view.TextSnapshot;
             var caret = _view.Caret.Position.BufferPosition;
@@ -111,7 +112,7 @@ namespace DilanCodeVS
             if (key != _completerKey)
             {
                 _completer?.Dispose();
-                _completer = new Completer(executable, folder, package.Options.CompletionModel);
+                _completer = package.CreateCompleter(folder, package.Options.CompletionModel);
                 _completerKey = key;
             }
 
