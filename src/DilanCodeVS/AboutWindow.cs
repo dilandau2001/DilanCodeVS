@@ -16,7 +16,7 @@ namespace DilanCodeVS
     /// <summary>Extensions > Dilan > About: what the extension is, its version and where its code is.</summary>
     internal sealed class AboutWindow : DialogWindow
     {
-        internal const string Repository = "https://github.com/dilandau2001/ClaudeCodeVS";
+        internal const string Repository = "https://github.com/dilandau2001/DilanCodeVS";
 
         private AboutWindow()
         {
