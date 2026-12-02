@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3
+
+- First Marketplace release, as Preview.
+- Privacy statement (PRIVACY.md) and third-party notices, included in the package.
+- The Claude page in Providers and models no longer says that other providers need Claude Code.
+
 ## 1.2.2
 
 - Hovering an error or warning squiggle shows **Fix with Dilan** and **Explain with Dilan** in its tooltip.

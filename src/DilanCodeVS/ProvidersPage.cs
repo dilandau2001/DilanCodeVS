@@ -277,7 +277,7 @@ namespace DilanCodeVS
                 if (!installed)
                 {
                     status.Text = "Claude Code is not installed.";
-                    steps.Text = "1. Install Claude Code with the guide (on Windows: irm https://claude.ai/install.ps1 | iex in PowerShell).\n2. Come back here and press Sign in.\nIf it is installed somewhere unusual, set its path in the Claude block. Other providers also need it: it is the agent.";
+                    steps.Text = "1. Install Claude Code with the guide (on Windows: irm https://claude.ai/install.ps1 | iex in PowerShell).\n2. Come back here and press Sign in.\nIf it is installed somewhere unusual, set its path in the Claude block. Other providers and local models do not need it: they use Dilan's built-in agent.";
                     AddButton(buttons, "Open the installation guide", () => Process(InstallGuide),
                         "Installation guide", "Opens the official Claude Code setup page in your browser.");
                 }

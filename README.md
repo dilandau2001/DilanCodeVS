@@ -107,6 +107,8 @@ Everything of the extension carries the Dilan icon. The main menu is **Extension
 - API keys are stored encrypted for your Windows user (DPAPI) and only sent to their provider. Your Claude login stays in Claude Code and is never sent to other providers.
 - If you use Claude Code, it has its own data and telemetry settings, described by Anthropic. The built-in agent has none.
 
+Details in [PRIVACY.md](PRIVACY.md).
+
 ## Settings
 
 Extensions > Dilan > Settings opens a window with the settings in blocks: **General**, **Providers and models**, **Chat panel**, **Instructions and tools**, **Claude**, **Editor**, **Automation** and **Voice**. Hovering or selecting a setting shows at the bottom what it does and its default value. Changes apply with OK or Apply. The settings are no longer in Tools > Options.
@@ -335,4 +337,4 @@ Code comments are in Spanish. The Claude Code CLI protocols have no official spe
 
 ## License
 
-MIT. See [LICENSE.txt](LICENSE.txt).
+MIT. See [LICENSE.txt](LICENSE.txt). Third-party components: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

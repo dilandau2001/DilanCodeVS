@@ -47,6 +47,14 @@
       <Link>LICENSE.txt</Link>
       <IncludeInVSIX>true</IncludeInVSIX>
     </Content>
+    <Content Include="..\..\THIRD-PARTY-NOTICES.txt">
+      <Link>THIRD-PARTY-NOTICES.txt</Link>
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
+    <Content Include="..\..\PRIVACY.md">
+      <Link>PRIVACY.md</Link>
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
     <Content Include="..\..\CHANGELOG.md">
       <Link>CHANGELOG.md</Link>
       <IncludeInVSIX>true</IncludeInVSIX>

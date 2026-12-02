@@ -12,14 +12,14 @@ Steps to publish Dilan Code so it can be installed from Extensions > Manage Exte
 
 1. Raise `Version` in `source.extension.vsixmanifest` and add the changes to `CHANGELOG.md`.
 2. Build: `.\build.ps1` (Release). Delete `bin` and `obj` first when the version changes.
-3. Publish with `VsixPublisher.exe`, which comes with the Visual Studio SDK workload (`VSSDK\VisualStudioIntegration\Tools\Bin` in the Visual Studio folder):
+3. Publish:
 
    ```powershell
-   & "<Visual Studio>\VSSDK\VisualStudioIntegration\Tools\Bin\VsixPublisher.exe" publish `
-       -payload src\DilanCodeVS\bin\Release\net472\DilanCodeVS.vsix `
-       -publishManifest marketplace\publishManifest.json `
-       -personalAccessToken $env:VS_MARKETPLACE_TOKEN
+   $env:VS_MARKETPLACE_TOKEN = '<token>'   # only in this console, never in a file
+   .\publish.ps1
    ```
+
+   `publish.ps1` uses `VsixPublisher.exe` from the `Microsoft.VSSDK.BuildTools` NuGet package that the build restores (or from the Visual Studio SDK workload).
 
    Or upload the `.vsix` by hand in <https://marketplace.visualstudio.com/manage> and paste `marketplace/overview.md` as the description.
 
@@ -27,8 +27,20 @@ The Marketplace checks the package before listing it; it can take some minutes. 
 
 ## Before the first publication
 
-- **License**: MIT (`LICENSE.txt`, included in the VSIX).
+Done in the repository:
+
+- **Preview**: `<Preview>true</Preview>` in the VSIX manifest (the Marketplace shows the Preview badge from it); the overview starts with a Preview note.
+- **Categories**: coding, testing, build (valid Marketplace categories, at most 3).
+- **Privacy**: [PRIVACY.md](PRIVACY.md), linked from the overview and the README and included in the VSIX.
+- **Licenses**: MIT (`LICENSE.txt`) and [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) (Whisper.net, whisper.cpp, .NET libraries, WebView2 loader), both in the VSIX.
+- **Links**: `<MoreInfo>`, `<GettingStartedGuide>`, the `repo` of `publishManifest.json`, the About window and the overview point to <https://github.com/dilandau2001/DilanCodeVS>.
 - **Identity**: the VSIX `Identity Id` is `DilanCode.VisualStudio`. Once published it cannot change.
-- **Screenshots**: replace the `PreviewImage` (now the icon) with a screenshot of the chat, and add images to the overview if they are hosted somewhere public.
-- **Links**: `<MoreInfo>`, the About window and the overview can point to the source repository only if it is public; otherwise use the Marketplace Q&A.
-- **Trademarks**: the name and icon are Dilan's own. "Claude" appears only to say that the extension works with Claude and Claude Code; do not use Anthropic logos.
+- **Trademarks**: the name and icon are Dilan's own. "Claude" appears only to say that the extension works with Claude and Claude Code, with the "not affiliated with Anthropic" notice; do not use Anthropic logos.
+- **Safe defaults**: new conversations start in the `default` permission mode (the agent asks before edits, commands and web requests); `bypassPermissions` is off unless allowed in the settings.
+
+Left to you:
+
+1. **Make the repository public** (GitHub > Settings > General > Danger Zone > Change visibility), or every link above is a 404. Check first that the history has no secrets.
+2. **Test in Visual Studio** the built-in agent from the panel, Light bulb > Dilan, and Fix/Explain with Dilan on a squiggle.
+3. **Optional, screenshots**: replace the `PreviewImage` (now the icon) with a screenshot of the chat, and add images to the overview with absolute `raw.githubusercontent.com` URLs once the repository is public.
+4. Create the publisher and token (see "Once") and publish (see "Each version").

@@ -1,14 +1,17 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
-    <Identity Id="DilanCode.VisualStudio" Version="1.2.2" Language="en-US" Publisher="Dilandau" />
+    <Identity Id="DilanCode.VisualStudio" Version="1.2.3" Language="en-US" Publisher="Dilandau" />
     <DisplayName>Dilan Code for Visual Studio</DisplayName>
     <Description xml:space="preserve">AI coding agent for Visual Studio: chat panel, change review in the editor and agent tools. Works with any model: local models, company servers, API keys, and optionally your Claude subscription through Claude Code. Unofficial project, not affiliated with Anthropic.</Description>
+    <MoreInfo>https://github.com/dilandau2001/DilanCodeVS</MoreInfo>
     <License>LICENSE.txt</License>
+    <GettingStartedGuide>https://github.com/dilandau2001/DilanCodeVS#getting-started</GettingStartedGuide>
     <ReleaseNotes>CHANGELOG.md</ReleaseNotes>
     <Icon>Resources\Dilan128.png</Icon>
     <PreviewImage>Resources\Dilan128.png</PreviewImage>
     <Tags>AI, agent, chat, Claude, Claude Code, LLM, local models, Ollama, LM Studio, OpenAI, code review, refactoring</Tags>
+    <Preview>true</Preview>
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.14,19.0)">
