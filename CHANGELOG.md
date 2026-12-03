@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+
+- The package no longer contains the folder where it was built (source paths are recorded as /_/).
+
 ## 1.3.0
 
 - **Network and proxy** (Settings > Providers and models): Windows proxy, manual address (with addresses reached directly) or no proxy; authentication with nothing, the Windows user (NTLM/Kerberos) or a user and password (stored encrypted). **Test these settings** explains a failure (407, wrong credentials, certificate); **Try every combination** finds the one that works.

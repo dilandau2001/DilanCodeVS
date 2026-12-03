@@ -1,0 +1,9 @@
+<Project>
+  <!-- Builds do not record the local folder (and with it the Windows user name) in the assemblies and symbols:
+       source paths are written as /_/ instead of C:\Users\...\ClaudeCodeVS\. -->
+  <!-- Not for the tests: they find their helper scripts through their own source path. -->
+  <PropertyGroup Condition="!$(MSBuildProjectDirectory.Contains('tests'))">
+    <PathMap>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))=/_/</PathMap>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>
