@@ -7,7 +7,7 @@
     <MoreInfo>https://github.com/dilandau2001/DilanCodeVS</MoreInfo>
     <License>LICENSE.txt</License>
     <GettingStartedGuide>https://github.com/dilandau2001/DilanCodeVS#getting-started</GettingStartedGuide>
-    <ReleaseNotes>CHANGELOG.md</ReleaseNotes>
+    <ReleaseNotes>https://github.com/dilandau2001/DilanCodeVS/blob/master/CHANGELOG.md</ReleaseNotes>
     <Icon>Resources\Dilan128.png</Icon>
     <PreviewImage>Resources\Dilan128.png</PreviewImage>
     <Tags>AI, agent, chat, Claude, Claude Code, LLM, local models, Ollama, LM Studio, OpenAI, code review, refactoring</Tags>
