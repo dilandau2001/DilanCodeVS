@@ -4,7 +4,7 @@ Steps to publish Dilan Code so it can be installed from Extensions > Manage Exte
 
 ## Once
 
-1. **Publisher**: sign in at <https://marketplace.visualstudio.com/manage> with a Microsoft account and create a publisher. Its ID must be the `publisher` of `marketplace/publishManifest.json` (now `dilandau`); the `Publisher` of `src/DilanCodeVS/source.extension.vsixmanifest` (`Dilandau`) is the name shown in Visual Studio. The display name of the publisher is what users see.
+1. **Publisher**: sign in at <https://marketplace.visualstudio.com/manage> with a Microsoft account and create a publisher. Its ID must be the `publisher` of `marketplace/publishManifest.json` (`dilandau2001`); the `Publisher` of `src/DilanCodeVS/source.extension.vsixmanifest` (`Dilandau`) is the name shown in Visual Studio. The display name of the publisher is what users see.
 2. **Optional, verified publisher**: in the publisher settings, verify a domain you own. It adds the verified badge and costs nothing.
 3. **Credentials for the command line (optional)**: since December 1, 2026 Azure DevOps no longer creates global personal access tokens ("All accessible organizations"), which `VsixPublisher.exe` used. Publish by uploading the `.vsix` in the web page (below). For automation, the Marketplace now offers *Trusted Publishing* (a managed identity added to the publisher); `publish.ps1` only works if you still have a valid token with the *Marketplace > Manage* scope.
 
