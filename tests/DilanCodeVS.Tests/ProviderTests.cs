@@ -54,7 +54,7 @@ namespace DilanCodeVS.Tests
 
             var proxied = new Dictionary<string, string>();
             ModelProvider.Apply(proxied, false, new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "https://llm.corp.local", UseProxy = true });
-            Assert.False(proxied.ContainsKey("NO_PROXY"));
+            Assert.DoesNotContain("llm.corp.local", proxied.TryGetValue("NO_PROXY", out var noProxy) ? noProxy : "");
         }
 
         [Fact]

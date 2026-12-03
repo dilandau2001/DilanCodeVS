@@ -198,7 +198,7 @@ Claude Code is not needed: the built-in agent is used.
    - **Other server with the OpenAI API** for vLLM, TGI, LiteLLM, llama.cpp, or **Other server with the Anthropic API** if the server offers `/v1/messages` (recent vLLM, LM Studio, Ollama, LiteLLM).
    - Server: `http://llm-server:8000/v1` (your address). API key if the server needs one.
    - **Get models from the server**, choose the model in use, **Use this provider**, **OK**.
-   - **Network** (in the same page): the internal CA certificate (`.pem`) if the server uses HTTPS with a company certificate; **Max output tokens** (for example 8192) if the server has a small context; the server is reached directly, without the system proxy, unless you tick it.
+   - **Network** (in the same page): the internal CA certificate (`.pem`) if the server uses HTTPS with a company certificate; **Max output tokens** (for example 8192) if the server has a small context; **Connection to the server**: *Direct* (default, usual for a server in the company network) or *Through the proxy*.
 
 No GitHub, Claude account or sign-in is needed. Nothing is downloaded at startup.
 
@@ -212,6 +212,20 @@ No GitHub, Claude account or sign-in is needed. Nothing is downloaded at startup
 **Not available without internet**: the features that [need Claude](#needs-claude), downloading voice models (copy them instead), Windows dictation (it is an online service), GitHub pull requests and issues. Client certificates (mutual TLS) are not supported.
 
 Verified with automated tests: a turn with tools against a local model while a proxy refuses every outbound connection (no connection attempted); a company proxy in `HTTPS_PROXY` that does not exclude the model server is bypassed, directly and through the OpenAI bridge; only chains ending in the configured CA are trusted.
+
+## Company proxy
+
+For providers on the internet (OpenAI, the Anthropic API, Gemini...) behind a company proxy. In Extensions > Dilan > Settings > Providers and models, **Network and proxy** (at the end of the list):
+
+- **Proxy**: *Windows proxy* (default: the one of Windows, also an automatic configuration script or WPAD, or `HTTPS_PROXY`), *Manual address* (`http://proxy.company.com:8080`, with addresses reached directly such as `*.corp.local, 10.*`) or *No proxy*.
+- **Authentication**: *None*, *Windows user* (NTLM or Kerberos, nothing to type) or *User and password* (Basic, NTLM or Negotiate; `DOMAIN\user` works; the password is stored encrypted with DPAPI).
+- **Test these settings** connects to an address (a simple GET, no model request) and says whether the proxy asked for credentials (407, with the schemes it offers), rejected them, or the certificate failed (proxies that inspect HTTPS: set the company CA in the provider or install it in Windows). **Try every combination** tries direct, the Windows proxy without and with the Windows user, and the manual address and user and password if filled in; **Use this** keeps the one that works.
+
+Then set **Connection to the server** to *Through the proxy* in each provider that needs it. WebFetch, HTTP MCP servers and the voice model download always use these settings.
+
+Claude Code (the Claude provider, or Anthropic API providers with the Claude Code engine) gets the proxy in `HTTPS_PROXY`, with the user and password in the address. It cannot use the Windows user with a proxy: use a user and password, or the built-in agent (and the OpenAI bridge), which can. The Claude provider has its own option, *Send Claude Code through the proxy*; off, Claude Code uses the proxy of the environment as in a terminal.
+
+Verified with automated tests on .NET 9 and .NET Framework 4.8: a proxy that asks for Basic authentication answers 407 without credentials and with wrong ones, and lets the request through with the right ones (also `DOMAIN\user`); the provider connection uses it only when set to; manual exceptions and local addresses go direct; `HTTPS_PROXY` and `NO_PROXY` for Claude Code. The Windows user (NTLM/Kerberos) against a real company proxy is not verified.
 
 ## Voice
 

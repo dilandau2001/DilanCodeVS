@@ -173,7 +173,7 @@ namespace DilanCodeVS.Core.Agent
         public HttpMcpTransport(string url, IDictionary<string, string> headers, HttpMessageHandler handler = null)
         {
             _url = new Uri(url);
-            _http = handler == null ? new HttpClient() : new HttpClient(handler, false);
+            _http = handler == null ? new HttpClient(DilanCodeVS.Core.Providers.ProxySettings.InternetHandler(), true) : new HttpClient(handler, false);
             _http.Timeout = TimeSpan.FromMinutes(10);
             foreach (var header in headers) _http.DefaultRequestHeaders.TryAddWithoutValidation(header.Key, header.Value);
         }

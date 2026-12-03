@@ -24,8 +24,13 @@ namespace DilanCodeVS.Core.Providers
         public string ApiKey { get; set; } = "";
         /// <summary>Name of the configured provider, for the interface.</summary>
         public string Name { get; set; } = "";
-        /// <summary>Use the system proxy to reach the server. By default it goes direct (internal network).</summary>
+        /// <summary>Reach the server through the proxy (Network and proxy). By default it goes direct (internal network).</summary>
         public bool UseProxy { get; set; }
+        /// <summary>The proxy for this connection; null: ProxySettings.Current.</summary>
+        [Newtonsoft.Json.JsonIgnore]
+        public ProxySettings Proxy { get; set; }
+        [Newtonsoft.Json.JsonIgnore]
+        public ProxySettings EffectiveProxy => Proxy ?? ProxySettings.Current ?? new ProxySettings();
         /// <summary>Internal certificate authority (PEM or DER) if the server uses HTTPS with its own certificate.</summary>
         public string CaCertificateFile { get; set; } = "";
         /// <summary>Token limit of each reply; 0: what Claude Code asks for. Servers with a small context need it.</summary>
@@ -132,6 +137,8 @@ namespace DilanCodeVS.Core.Providers
             if (provider == null || provider.IsClaude)
             {
                 if (!allowApiKey) foreach (var name in Billing.ApiKeyVariables) environment.Remove(name);
+                // Off: Claude Code keeps the proxy of the environment, as when it runs in a terminal.
+                if (provider != null && provider.UseProxy) ApplyProxy(environment, provider.EffectiveProxy, new Uri("https://api.anthropic.com"));
                 return;
             }
 
@@ -150,7 +157,18 @@ namespace DilanCodeVS.Core.Providers
                 token = string.IsNullOrEmpty(provider.ApiKey) ? "no-key" : provider.ApiKey;
             }
             environment["ANTHROPIC_BASE_URL"] = url;
-            if (!provider.UseProxy)
+            if (provider.UseProxy && provider.EffectiveProxy.Mode != ProxyMode.None && provider.Kind == ProviderKind.AnthropicCompatible)
+            {
+                // Claude Code reaches the server itself: it gets the proxy in HTTPS_PROXY.
+                Uri.TryCreate(url, UriKind.Absolute, out var server);
+                ApplyProxy(environment, provider.EffectiveProxy, server);
+            }
+            else if (provider.UseProxy && provider.Kind == ProviderKind.OpenAICompatible)
+            {
+                // Claude Code talks to the local bridge, which uses the proxy: the bridge must be reached directly.
+                AddNoProxy(environment, new[] { "localhost", "127.0.0.1" });
+            }
+            else
             {
                 // The model server (or the local bridge) is reached directly, even if the computer has a proxy.
                 var hosts = new[] { "localhost", "127.0.0.1", provider.Kind == ProviderKind.AnthropicCompatible ? provider.ServerHost : null };
@@ -171,6 +189,46 @@ namespace DilanCodeVS.Core.Providers
             // No internet: no telemetry, error reports, updates or external checks.
             // (OfflineTests checks that with a local model the CLI attempts no outbound connection.)
             foreach (var name in OfflineVariables) environment[name] = "1";
+        }
+
+        private static readonly string[] ProxyVariables = { "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy" };
+
+        /// <summary>
+        /// Gives Claude Code (Node) the proxy: the manual one always; the Windows one when the environment has none
+        /// (Node does not read the Windows settings). The user and password go in the address with Explicit.
+        /// </summary>
+        public static void ApplyProxy(IDictionary<string, string> environment, ProxySettings proxy, Uri target)
+        {
+            if (proxy == null) return;
+            if (proxy.Mode == ProxyMode.None)
+            {
+                foreach (var name in ProxyVariables) environment.Remove(name);
+                return;
+            }
+            var hasProxy = ProxyVariables.Any(n => environment.TryGetValue(n, out var v) && !string.IsNullOrWhiteSpace(v));
+            var replace = proxy.Mode == ProxyMode.Manual || !hasProxy || proxy.Authentication == ProxyAuthentication.Explicit;
+            if (replace)
+            {
+                var url = proxy.EnvironmentUrl(target);
+                if (url != null)
+                    foreach (var name in ProxyVariables) environment[name] = url;
+                else if (proxy.Mode == ProxyMode.Manual)
+                    foreach (var name in ProxyVariables) environment.Remove(name);
+            }
+            var direct = new List<string> { "localhost", "127.0.0.1" };
+            if (proxy.Mode == ProxyMode.Manual) direct.AddRange(proxy.BypassHosts());
+            AddNoProxy(environment, direct);
+        }
+
+        private static void AddNoProxy(IDictionary<string, string> environment, IEnumerable<string> hosts)
+        {
+            foreach (var name in new[] { "NO_PROXY", "no_proxy" })
+            {
+                var current = environment.TryGetValue(name, out var value) ? value : "";
+                var list = current.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(h => h.Trim()).ToList();
+                list.AddRange(hosts.Where(h => !string.IsNullOrEmpty(h) && !list.Contains(h, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase));
+                environment[name] = string.Join(",", list);
+            }
         }
 
         /// <summary>For ProcessStartInfo.EnvironmentVariables.</summary>

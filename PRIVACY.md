@@ -35,6 +35,7 @@ The extension only connects elsewhere when you ask for it:
 
 - Settings, conversation history and transcripts, in `%LOCALAPPDATA%\DilanCodeVS` and the Visual Studio settings store.
 - API keys, encrypted for your Windows user with DPAPI. Each key is only sent to its own provider.
+- The proxy password, if you set one, encrypted the same way and only sent to the proxy (and, for Claude Code, in its `HTTPS_PROXY` variable).
 - Your Claude login stays in Claude Code. It is never sent to other providers: they run with a separate configuration folder.
 
 You can delete all of it by uninstalling the extension and removing the folder `%LOCALAPPDATA%\DilanCodeVS`.

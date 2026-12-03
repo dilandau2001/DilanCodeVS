@@ -103,7 +103,7 @@ namespace DilanCodeVS.Core.Agent
             if (!Uri.TryCreate((string)input["url"], UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
                 return ToolResult.Error("url must be an http or https address.");
             string body, type;
-            using (var handler = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate })
+            using (var handler = DilanCodeVS.Core.Providers.ProxySettings.InternetHandler())
             using (var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) })
             {
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; DilanCodeVS)");

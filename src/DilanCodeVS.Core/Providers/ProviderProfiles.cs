@@ -104,6 +104,9 @@ namespace DilanCodeVS.Core.Providers
 
         public List<ProviderProfile> Providers { get; set; } = new List<ProviderProfile>();
 
+        /// <summary>The company proxy (password encrypted), shared by the providers that use it and the internet tools.</summary>
+        public ProxySettings Proxy { get; set; } = new ProxySettings();
+
         public string ActiveId { get; set; } = ClaudeId;
 
         [JsonIgnore]
@@ -152,6 +155,11 @@ namespace DilanCodeVS.Core.Providers
         public void Normalize()
         {
             Providers = (Providers ?? new List<ProviderProfile>()).Where(p => p != null).ToList();
+            Proxy = Proxy ?? new ProxySettings();
+            Proxy.Url = Proxy.Url?.Trim() ?? "";
+            Proxy.User = Proxy.User?.Trim() ?? "";
+            Proxy.Bypass = Proxy.Bypass ?? "";
+            Proxy.ProtectedPassword = Proxy.ProtectedPassword ?? "";
             var claude = Providers.FirstOrDefault(p => p.IsClaude);
             Providers.RemoveAll(p => p.IsClaude);
             claude = claude ?? new ProviderProfile();

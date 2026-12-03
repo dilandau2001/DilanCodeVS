@@ -18,6 +18,7 @@ An AI coding agent inside Visual Studio. Ask in a chat panel and the agent reads
 - **Subagents, skills, hooks, MCP servers, permission rules and plugins** from the same `.claude` folders and `settings.json` as Claude Code, also without Claude.
 - **Voice**: talk to the agent; speech is transcribed on your computer.
 - **Providers and models**: switch provider and model from the chat; local models work offline.
+- **Company networks**: Windows or manual proxy, with the Windows user or a user and password, a connection test that tries every combination, and the company CA certificate.
 - **One settings window** (Extensions > Dilan > Settings) with an explanation of every setting.
 
 ## Requirements

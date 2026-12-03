@@ -16,7 +16,8 @@ namespace DilanCodeVS.Core.Providers
     {
         public static HttpClientHandler CreateHandler(ProviderSettings settings)
         {
-            var handler = new HttpClientHandler { UseProxy = settings.UseProxy };
+            var handler = new HttpClientHandler();
+            settings.EffectiveProxy.Configure(handler, settings.UseProxy);
             var authority = LoadCertificate(settings.CaCertificateFile);
             if (authority != null)
                 handler.ServerCertificateCustomValidationCallback = (request, certificate, chain, errors) =>

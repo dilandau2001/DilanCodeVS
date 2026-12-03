@@ -294,7 +294,8 @@ namespace DilanCodeVS.Core.Providers
         /// <summary>The client depends on the configured proxy and certificate; it is rebuilt if they change.</summary>
         private HttpClient Client(ProviderSettings settings)
         {
-            var key = settings.UseProxy + "|" + settings.CaCertificateFile;
+            var proxy = settings.EffectiveProxy;
+            var key = settings.UseProxy + "|" + settings.CaCertificateFile + "|" + Newtonsoft.Json.JsonConvert.SerializeObject(proxy) + "|" + (proxy.Password ?? "").GetHashCode();
             lock (_stop)
             {
                 if (_client != null && _clientKey == key) return _client;

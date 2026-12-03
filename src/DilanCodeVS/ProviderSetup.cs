@@ -48,7 +48,11 @@ namespace DilanCodeVS
         internal void ApplyProvider()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            var active = ProviderConfiguration.Active;
+            var configuration = ProviderConfiguration;
+            var proxy = configuration.Proxy.Clone();
+            proxy.Password = SecretStore.Unprotect(proxy.ProtectedPassword);
+            ProxySettings.Current = proxy;
+            var active = configuration.Active;
             var settings = active.ToSettings(SecretStore.Unprotect(active.ProtectedKey));
             ModelProvider.Current = settings;
             PrepareProviderConfig();

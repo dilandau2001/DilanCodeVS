@@ -25,6 +25,13 @@ namespace DilanCodeVS
         private readonly StackPanel _details = new StackPanel { Margin = new Thickness(16, 0, 0, 0) };
         private bool _loading;
 
+        /// <summary>Proxy password typed in this window (null: unchanged); encrypted when saved.</summary>
+        private string _typedProxyPassword;
+        private CancellationTokenSource _proxyTest;
+
+        /// <summary>Marker of the "Network and proxy" entry of the list.</summary>
+        private static readonly object ProxyEntry = new object();
+
         /// <summary>Keys typed in this window, by provider id; encrypted when saved.</summary>
         private readonly System.Collections.Generic.Dictionary<string, string> _typedKeys = new System.Collections.Generic.Dictionary<string, string>();
 
@@ -73,7 +80,8 @@ namespace DilanCodeVS
                 var label = provider.Name + (provider.Id == _configuration.ActiveId ? "  (in use)" : "");
                 _list.Items.Add(new ListBoxItem { Content = label, Tag = provider, Padding = new Thickness(6, 4, 6, 4) });
             }
-            _list.SelectedItem = _list.Items.Cast<ListBoxItem>().FirstOrDefault(i => ((ProviderProfile)i.Tag).Id == selectId) ?? _list.Items[0];
+            _list.Items.Add(new ListBoxItem { Content = "Network and proxy", Tag = ProxyEntry, Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 8, 0, 0), FontStyle = FontStyles.Italic });
+            _list.SelectedItem = _list.Items.Cast<ListBoxItem>().FirstOrDefault(i => (i.Tag as ProviderProfile)?.Id == selectId) ?? _list.Items[0];
         }
 
         private void ShowPresets(Button anchor)
@@ -116,6 +124,14 @@ namespace DilanCodeVS
         private void ShowDetails()
         {
             _details.Children.Clear();
+            _proxyTest?.Cancel();
+            if (ReferenceEquals((_list.SelectedItem as ListBoxItem)?.Tag, ProxyEntry))
+            {
+                _loading = true;
+                try { ShowProxy(); }
+                finally { _loading = false; }
+                return;
+            }
             var provider = Selected;
             if (provider == null) return;
             _loading = true;
@@ -136,6 +152,13 @@ namespace DilanCodeVS
                 if (provider.IsClaude)
                 {
                     ShowClaudeAccount();
+                    var claudeProxy = new CheckBox { Content = "Send Claude Code through the proxy of Network and proxy", IsChecked = provider.UseProxy, Margin = new Thickness(0, 4, 0, 10) };
+                    claudeProxy.Checked += (s, e) => provider.UseProxy = true;
+                    claudeProxy.Unchecked += (s, e) => provider.UseProxy = false;
+                    _details.Children.Add(claudeProxy);
+                    Tip(claudeProxy, "Claude Code and the proxy",
+                        "Off: Claude Code uses the proxy of the environment (HTTPS_PROXY), as in a terminal. On: Dilan gives it the proxy of Network and proxy in HTTPS_PROXY, " +
+                        "with the user and password if you set them. Claude Code cannot use the Windows user (NTLM) with a proxy: in that case use a user and password, or ask for a proxy without authentication.");
                     return;
                 }
 
@@ -235,11 +258,14 @@ namespace DilanCodeVS
 
                 // Company network
                 _details.Children.Add(new TextBlock { Text = "Network", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 4) });
-                var proxy = new CheckBox { Content = "Use the system proxy", IsChecked = provider.UseProxy, Margin = new Thickness(0, 0, 0, 10) };
-                proxy.Checked += (s, e) => provider.UseProxy = true;
-                proxy.Unchecked += (s, e) => provider.UseProxy = false;
-                _details.Children.Add(proxy);
-                Tip(proxy, "Use the system proxy", "Off: the server is reached directly, even if Windows or HTTPS_PROXY define a proxy (usual for a server in the company network). On: requests go through the proxy.");
+                var proxy = new ComboBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left };
+                proxy.Items.Add("Direct, without proxy");
+                proxy.Items.Add("Through the proxy (" + _configuration.Proxy.Describe() + ")");
+                proxy.SelectedIndex = provider.UseProxy ? 1 : 0;
+                proxy.SelectionChanged += (s, e) => provider.UseProxy = proxy.SelectedIndex == 1;
+                Field("Connection to the server", proxy, "Connection to the server",
+                    "Direct: the server is reached without proxy, even if Windows or HTTPS_PROXY define one (usual for a server in the company network). " +
+                    "Through the proxy: as configured in Network and proxy (at the end of the list), usual for internet APIs such as OpenAI or the Anthropic API.");
                 Text("Internal CA certificate", provider.CaCertificateFile, v => provider.CaCertificateFile = v.Trim(),
                     "PEM or DER file of the company's certificate authority, if the server uses HTTPS with its own certificate. Empty: the Windows certificate store.");
                 Text("Max output tokens", provider.MaxOutputTokens == 0 ? "" : provider.MaxOutputTokens.ToString(),
@@ -333,7 +359,7 @@ namespace DilanCodeVS
         private void RefreshLabel(ProviderProfile provider)
         {
             if (_loading) return;
-            var item = _list.Items.Cast<ListBoxItem>().FirstOrDefault(i => i.Tag == provider);
+            var item = _list.Items.Cast<ListBoxItem>().FirstOrDefault(i => ReferenceEquals(i.Tag, provider));
             if (item != null) item.Content = provider.Name + (provider.Id == _configuration.ActiveId ? "  (in use)" : "");
         }
 
@@ -361,6 +387,12 @@ namespace DilanCodeVS
                     }
                 }
             }
+            var proxyProblem = _configuration.Proxy.Problem();
+            if (proxyProblem != null && (_configuration.Proxy.Mode == ProxyMode.Manual || _configuration.Providers.Any(p => p.UseProxy)))
+            {
+                problem = "Network and proxy: " + proxyProblem;
+                return false;
+            }
             var active = _configuration.Active;
             if (!active.IsClaude && active.Model.Length == 0)
             {
@@ -381,10 +413,184 @@ namespace DilanCodeVS
                 if (provider != null) provider.ProtectedKey = SecretStore.Protect(pair.Value);
             }
             _typedKeys.Clear();
+            if (_typedProxyPassword != null) _configuration.Proxy.ProtectedPassword = SecretStore.Protect(_typedProxyPassword);
+            _typedProxyPassword = null;
             _configuration.Normalize();
             if (_configuration.Save() == _package.ProviderConfiguration.Save()) return;
             _package.SaveProviders(_configuration.Clone());
             _ = _original;
+        }
+
+        // ---------- Network and proxy ----------
+
+        /// <summary>The proxy being edited, with the password typed here or the saved one.</summary>
+        private ProxySettings EditedProxy()
+        {
+            var proxy = _configuration.Proxy.Clone();
+            proxy.Password = _typedProxyPassword ?? SecretStore.Unprotect(_configuration.Proxy.ProtectedPassword);
+            return proxy;
+        }
+
+        private void ShowProxy()
+        {
+            var proxy = _configuration.Proxy;
+            Title("Network and proxy");
+            Paragraph("The company proxy, used by the providers whose connection is \"Through the proxy\" and by WebFetch, HTTP MCP servers and the download of voice models. " +
+                      "Start with the Windows proxy; if the test fails, try the Windows user, then a manual address or a user and password. Try every combination finds the one that works.");
+
+            var mode = new ComboBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left };
+            mode.Items.Add("Windows proxy (Internet options, automatic script)");
+            mode.Items.Add("Manual address");
+            mode.Items.Add("No proxy (always direct)");
+            mode.SelectedIndex = proxy.Mode == ProxyMode.Manual ? 1 : proxy.Mode == ProxyMode.None ? 2 : 0;
+            mode.SelectionChanged += (s, e) =>
+            {
+                proxy.Mode = mode.SelectedIndex == 1 ? ProxyMode.Manual : mode.SelectedIndex == 2 ? ProxyMode.None : ProxyMode.System;
+                ShowDetails();
+            };
+            Field("Proxy", mode, "Proxy",
+                "Windows proxy: the one of Windows (Settings > Network > Proxy, also an automatic configuration script or WPAD), or HTTPS_PROXY. " +
+                "Manual address: the address you write, for when Windows has none or another one. No proxy: always direct.");
+
+            if (proxy.Mode == ProxyMode.Manual)
+            {
+                Text("Proxy address", proxy.Url, v => proxy.Url = v.Trim(), "For example http://proxy.company.com:8080 or 10.0.0.1:3128.");
+                Text("Addresses reached directly", proxy.Bypass, v => proxy.Bypass = v,
+                    "Separated by commas: *.corp.local, intranet, 10.* . Requests to them do not go through the proxy.");
+                var local = new CheckBox { Content = "Local addresses directly (localhost, names without a dot)", IsChecked = proxy.BypassLocal, Margin = new Thickness(0, -4, 0, 10) };
+                local.Checked += (s, e) => proxy.BypassLocal = true;
+                local.Unchecked += (s, e) => proxy.BypassLocal = false;
+                _details.Children.Add(local);
+                Tip(local, "Local addresses directly", "localhost, 127.0.0.1 and names without a dot (such as intranet) are reached without the proxy.");
+            }
+
+            if (proxy.Mode != ProxyMode.None)
+            {
+                var auth = new ComboBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left };
+                auth.Items.Add("None");
+                auth.Items.Add("Windows user (NTLM or Kerberos)");
+                auth.Items.Add("User and password");
+                auth.SelectedIndex = (int)proxy.Authentication;
+                auth.SelectionChanged += (s, e) =>
+                {
+                    proxy.Authentication = (ProxyAuthentication)auth.SelectedIndex;
+                    ShowDetails();
+                };
+                Field("Authentication", auth, "Authentication with the proxy",
+                    "None: no credentials, for proxies that do not ask. Windows user: the account signed in to Windows, without typing anything (NTLM or Kerberos). " +
+                    "User and password: written here, for proxies that ask for them (Basic, NTLM or Negotiate). The password is stored encrypted for your Windows user.");
+
+                if (proxy.Authentication == ProxyAuthentication.Explicit)
+                {
+                    Text("User", proxy.User, v => proxy.User = v.Trim(), "Your proxy user, or DOMAIN\\user.");
+                    var password = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left };
+                    if (_typedProxyPassword != null) password.Password = _typedProxyPassword;
+                    password.PasswordChanged += (s, e) => _typedProxyPassword = password.Password;
+                    var saved = proxy.ProtectedPassword.Length > 0;
+                    Field(saved ? "Password (saved; type to replace it)" : "Password", password, "Proxy password",
+                        "Stored encrypted for your Windows user (DPAPI) and only sent to the proxy.");
+                }
+                if (proxy.Authentication == ProxyAuthentication.Windows)
+                    Paragraph("Claude Code (the Claude provider, or Anthropic API providers with the Claude Code engine) cannot use the Windows user with a proxy. The built-in agent, the OpenAI bridge and the other connections can.");
+            }
+
+            // What Windows uses now.
+            var info = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
+            info.SetResourceReference(TextBlock.ForegroundProperty, EnvironmentColors.SystemGrayTextBrushKey);
+            _details.Children.Add(info);
+
+            // Test
+            _details.Children.Add(new TextBlock { Text = "Test", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 4) });
+            var active = _configuration.Active;
+            var defaultTarget = !active.IsClaude && active.UseProxy && Uri.TryCreate(active.BaseUrl, UriKind.Absolute, out _) ? active.BaseUrl : "https://api.anthropic.com";
+            var target = Text("Address to test", defaultTarget, v => ShowWindowsProxy(info, v),
+                "An address that should be reached through the proxy, for example the server of a provider or https://api.anthropic.com. The test is a simple GET: no model request, no cost.");
+            ShowWindowsProxy(info, defaultTarget);
+
+            var results = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var buttons = new WrapPanel();
+            var testOne = Button("Test these settings", null);
+            var testAll = Button("Try every combination", null);
+            buttons.Children.Add(testOne);
+            buttons.Children.Add(testAll);
+            _details.Children.Add(buttons);
+            _details.Children.Add(results);
+            Tip(testOne, "Test these settings", "Connects to the address with the settings above (not saved yet) and says whether the proxy asked for credentials, rejected them, or the certificate failed.");
+            Tip(testAll, "Try every combination", "Tries direct, the Windows proxy without credentials and with the Windows user, and, if filled in, the manual address and the user and password. Then you can use the one that works.");
+
+            testOne.Click += async (s, e) => await RunProxyTestsAsync(target.Text, new[] { EditedProxy() }, results, testOne, testAll);
+            testAll.Click += async (s, e) => await RunProxyTestsAsync(target.Text, EditedProxy().Candidates().ToList(), results, testOne, testAll);
+        }
+
+        private static void ShowWindowsProxy(TextBlock info, string address)
+        {
+            if (!Uri.TryCreate((address ?? "").Trim(), UriKind.Absolute, out var uri)) { info.Text = ""; return; }
+            try
+            {
+                var system = System.Net.WebRequest.GetSystemWebProxy();
+                var used = system.IsBypassed(uri) ? null : system.GetProxy(uri);
+                info.Text = used == null || used == uri || used.Host == uri.Host
+                    ? "Windows proxy for this address: none (direct)."
+                    : "Windows proxy for this address: " + used.GetLeftPart(UriPartial.Authority);
+            }
+            catch (Exception ex) when (ex is PlatformNotSupportedException || ex is InvalidOperationException || ex is System.Security.SecurityException)
+            {
+                info.Text = "";
+            }
+        }
+
+        private async System.Threading.Tasks.Task RunProxyTestsAsync(string address, System.Collections.Generic.IList<ProxySettings> candidates, Panel results, Button one, Button all)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            results.Children.Clear();
+            if (!Uri.TryCreate((address ?? "").Trim(), UriKind.Absolute, out var target) || (target.Scheme != "http" && target.Scheme != "https"))
+            {
+                results.Children.Add(new TextBlock { Text = "Enter an http or https address to test.", TextWrapping = TextWrapping.Wrap });
+                return;
+            }
+            _proxyTest?.Cancel();
+            var cancel = _proxyTest = new CancellationTokenSource();
+            one.IsEnabled = all.IsEnabled = false;
+            var ca = _configuration.Active.IsClaude ? "" : _configuration.Active.CaCertificateFile;
+            try
+            {
+                foreach (var candidate in candidates)
+                {
+                    var problem = candidate.Problem();
+                    var line = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
+                    var row = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+                    row.Children.Add(new TextBlock { Text = candidate.Describe(), FontWeight = FontWeights.SemiBold });
+                    row.Children.Add(line);
+                    results.Children.Add(row);
+                    if (problem != null) { line.Text = "Not tried: " + problem; continue; }
+                    line.Text = "Testing…";
+                    ProxyTestResult result;
+                    try { result = await System.Threading.Tasks.Task.Run(() => candidate.TestAsync(target, ca, TimeSpan.FromSeconds(15), cancel.Token)); }
+                    catch (OperationCanceledException) { return; }
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    if (cancel.IsCancellationRequested) return;
+                    line.Text = (result.Success ? "✔ " : "✘ ") + result.Message + $" ({result.Elapsed.TotalSeconds:0.0} s)";
+                    if (result.Success && candidates.Count > 1)
+                    {
+                        var chosen = candidate;
+                        var use = Button("Use this", () =>
+                        {
+                            var proxy = _configuration.Proxy;
+                            proxy.Mode = chosen.Mode;
+                            proxy.Authentication = chosen.Authentication;
+                            _help("Network and proxy", "Selected: " + chosen.Describe() + ". Press OK or Apply to save it.", null);
+                            ShowDetails();
+                        });
+                        use.HorizontalAlignment = HorizontalAlignment.Left;
+                        use.Margin = new Thickness(0, 2, 0, 0);
+                        row.Children.Add(use);
+                    }
+                }
+            }
+            finally
+            {
+                if (ReferenceEquals(_proxyTest, cancel)) { one.IsEnabled = all.IsEnabled = true; }
+            }
         }
 
         // ---------- small helpers ----------

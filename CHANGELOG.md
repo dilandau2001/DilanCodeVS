@@ -1,7 +1,9 @@
 # Changelog
 
-## 1.2.3
+## 1.3.0
 
+- **Network and proxy** (Settings > Providers and models): Windows proxy, manual address (with addresses reached directly) or no proxy; authentication with nothing, the Windows user (NTLM/Kerberos) or a user and password (stored encrypted). **Test these settings** explains a failure (407, wrong credentials, certificate); **Try every combination** finds the one that works.
+- Each provider chooses *Direct* or *Through the proxy*. WebFetch, HTTP MCP servers and the voice model download use the proxy settings. Claude Code gets the proxy in HTTPS_PROXY (with the user and password); the Claude provider can opt in.
 - First Marketplace release, as Preview.
 - Privacy statement (PRIVACY.md) and third-party notices, included in the package.
 - The Claude page in Providers and models no longer says that other providers need Claude Code.

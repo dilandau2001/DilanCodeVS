@@ -56,7 +56,7 @@ namespace DilanCodeVS.Core.Voice
             var partial = target + ".download";
             try
             {
-                using (var client = handler == null ? new HttpClient() : new HttpClient(handler, false))
+                using (var client = handler == null ? new HttpClient(DilanCodeVS.Core.Providers.ProxySettings.InternetHandler(), true) : new HttpClient(handler, false))
                 using (var response = await client.GetAsync(model.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
                 using (var sha = SHA256.Create())
                 {
