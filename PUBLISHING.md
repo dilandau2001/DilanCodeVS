@@ -6,7 +6,7 @@ Steps to publish Dilan Code so it can be installed from Extensions > Manage Exte
 
 1. **Publisher**: sign in at <https://marketplace.visualstudio.com/manage> with a Microsoft account and create a publisher. Its ID must be the `publisher` of `marketplace/publishManifest.json` (now `dilandau`); the `Publisher` of `src/DilanCodeVS/source.extension.vsixmanifest` (`Dilandau`) is the name shown in Visual Studio. The display name of the publisher is what users see.
 2. **Optional, verified publisher**: in the publisher settings, verify a domain you own. It adds the verified badge and costs nothing.
-3. **Personal access token**: in Azure DevOps (<https://dev.azure.com>, any organisation) create a token with the scope *Marketplace > Manage* and "All accessible organizations". Keep it out of the repository.
+3. **Credentials for the command line (optional)**: since December 1, 2026 Azure DevOps no longer creates global personal access tokens ("All accessible organizations"), which `VsixPublisher.exe` used. Publish by uploading the `.vsix` in the web page (below). For automation, the Marketplace now offers *Trusted Publishing* (a managed identity added to the publisher); `publish.ps1` only works if you still have a valid token with the *Marketplace > Manage* scope.
 
 ## Each version
 
@@ -21,7 +21,7 @@ Steps to publish Dilan Code so it can be installed from Extensions > Manage Exte
 
    `publish.ps1` uses `VsixPublisher.exe` from the `Microsoft.VSSDK.BuildTools` NuGet package that the build restores (or from the Visual Studio SDK workload).
 
-   Or upload the `.vsix` by hand in <https://marketplace.visualstudio.com/manage> and paste `marketplace/overview.md` as the description.
+   Or, the usual way now, upload the `.vsix` in <https://marketplace.visualstudio.com/manage>: for a new extension **New extension > Visual Studio**; for a new version, **... > Update** on the extension. Paste `marketplace/overview.md` as the description.
 
 The Marketplace checks the package before listing it; it can take some minutes. Users get updates automatically.
 
