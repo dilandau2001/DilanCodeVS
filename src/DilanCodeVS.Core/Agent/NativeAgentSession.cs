@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -43,6 +43,11 @@ namespace DilanCodeVS.Core.Agent
         public bool UseHooks { get; set; } = true;
         /// <summary>Tokens of context of the model; 0: 65536. The conversation is summarized at 75%.</summary>
         public int ContextWindow { get; set; }
+        /// <summary>
+        /// Offer only the essential tools at first and the others by domain, when the model asks for them with
+        /// LoadTools (debugger, code, testing...). A model starts with a dozen tools instead of fifty.
+        /// </summary>
+        public bool ToolCatalog { get; set; }
         /// <summary>For tests: answers the model requests instead of the network.</summary>
         public HttpMessageHandler Handler { get; set; }
         public Func<DateTime> Clock { get; set; } = () => DateTime.Now;
@@ -81,6 +86,8 @@ namespace DilanCodeVS.Core.Agent
         private bool _running;
         private bool _busy;
         private bool _initSent;
+        /// <summary>Tool domains loaded with LoadTools (or by calling one of their tools).</summary>
+        private readonly HashSet<string> _loadedDomains = new HashSet<string>(StringComparer.Ordinal);
         private bool _sessionStarted;
         private bool _worktreePending;
         private CancellationTokenSource _turn;
@@ -282,8 +289,11 @@ namespace DilanCodeVS.Core.Agent
                     steps++;
 
                     var assistantId = Guid.NewGuid().ToString();
-                    var tools = Tools;
-                    var message = await _client.StreamAsync(Request(tools), e => Emit(new JObject
+                    var all = Tools;
+                    var offered = OfferedTools(all);
+                    // Every tool can run (a call to one not offered yet loads its domain); the model sees the offered ones.
+                    var tools = offered.Concat(all.Where(t => offered.All(o => o.Name != t.Name))).ToList();
+                    var message = await _client.StreamAsync(Request(offered), e => Emit(new JObject
                     {
                         ["type"] = "stream_event",
                         ["event"] = e,
@@ -417,7 +427,103 @@ namespace DilanCodeVS.Core.Agent
             _style == null || _style == "default" ? null : _extensions.OutputStyles.FirstOrDefault(s => string.Equals(s.Name, _style, StringComparison.OrdinalIgnoreCase));
 
         private string SystemPrompt(bool plan) =>
-            Instructions.SystemPrompt(_options.WorkingDirectory, _options.Home, _options.AppendSystemPrompt, plan, _options.Clock(), _extensions, CurrentStyle);
+            Instructions.SystemPrompt(_options.WorkingDirectory, _options.Home, _options.AppendSystemPrompt, plan, _options.Clock(), _extensions, CurrentStyle)
+            + DomainsSection();
+
+        // ---------- tool catalog ----------
+
+        /// <summary>The tools the model sees now: all, or with ToolCatalog the essential ones, the loaded domains and LoadTools.</summary>
+        private IReadOnlyList<AgentTool> OfferedTools(IReadOnlyList<AgentTool> all)
+        {
+            if (!_options.ToolCatalog) return all;
+            List<AgentTool> offered;
+            bool pending;
+            lock (_loadedDomains)
+            {
+                offered = all.Where(t => { var d = ToolDomains.Of(t.Name); return d == null || _loadedDomains.Contains(d); }).ToList();
+                pending = all.Any(t => { var d = ToolDomains.Of(t.Name); return d != null && !_loadedDomains.Contains(d); });
+            }
+            if (pending) offered.Add(LoadToolsTool(all));
+            return offered;
+        }
+
+        /// <summary>Domains with tools in this session and the names of their tools.</summary>
+        private List<(string Domain, List<AgentTool> Tools)> Domains(IReadOnlyList<AgentTool> all) =>
+            all.GroupBy(t => ToolDomains.Of(t.Name)).Where(g => g.Key != null)
+                .OrderBy(g => { var i = ToolDomains.All.ToList().FindIndex(d => d.Name == g.Key); return i < 0 ? 100 : i; })
+                .Select(g => (g.Key, g.ToList())).ToList();
+
+        private static string ShortName(string tool)
+        {
+            var ide = "mcp__" + ClaudeSession.McpServerName + "__";
+            return tool.StartsWith(ide, StringComparison.Ordinal) ? tool.Substring(ide.Length) : tool;
+        }
+
+        private string DomainsSection()
+        {
+            if (!_options.ToolCatalog) return "";
+            var all = Tools;
+            List<(string Domain, List<AgentTool> Tools)> pending;
+            lock (_loadedDomains) pending = Domains(all).Where(d => !_loadedDomains.Contains(d.Domain)).ToList();
+            if (pending.Count == 0) return "";
+            var text = new StringBuilder("\n\n# More tools\nOnly the essential tools are loaded. Before doing something of one of these domains, call LoadTools with its name " +
+                                         "(several separated by commas) and its tools become available:\n");
+            foreach (var domain in pending)
+                text.Append("- ").Append(domain.Domain).Append(": ").Append(ToolDomains.SummaryOf(domain.Domain))
+                    .Append(" (").Append(string.Join(", ", domain.Tools.Select(t => ShortName(t.Name)))).Append(")\n");
+            return text.ToString();
+        }
+
+        private AgentTool LoadToolsTool(IReadOnlyList<AgentTool> all) => new AgentTool(ToolDomains.LoadToolsName,
+            "Load the tools of one or more domains (see 'More tools' in the system prompt), for example debugger, code, testing. Without domain, lists the domains.",
+            ToolKind.Read, AgentTool.SchemaOf("domain:string:Domain name, or several separated by commas"), (input, context, ct) =>
+            {
+                var domains = Domains(all);
+                var asked = ((string)input["domain"] ?? "").Split(new[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(d => d.Trim()).ToList();
+                if (asked.Count == 0)
+                    return Task.FromResult(new ToolResult(string.Join("\n", domains.Select(d => $"- {d.Domain}: {ToolDomains.SummaryOf(d.Domain)}"))));
+                var text = new StringBuilder();
+                foreach (var name in asked)
+                {
+                    var domain = domains.FirstOrDefault(d => string.Equals(d.Domain, name, StringComparison.OrdinalIgnoreCase));
+                    if (domain.Tools == null)
+                    {
+                        text.Append($"Unknown domain '{name}'. Domains: {string.Join(", ", domains.Select(d => d.Domain))}.\n");
+                        continue;
+                    }
+                    lock (_loadedDomains) _loadedDomains.Add(domain.Domain);
+                    text.Append($"Loaded {domain.Domain}:\n");
+                    foreach (var tool in domain.Tools)
+                    {
+                        var parameters = (tool.Schema?["properties"] as JObject)?.Properties().Select(p => p.Name) ?? Enumerable.Empty<string>();
+                        text.Append($"- {tool.Name}({string.Join(", ", parameters)}): {tool.Description}\n");
+                    }
+                }
+                return Task.FromResult(new ToolResult(text.ToString().TrimEnd()));
+            });
+
+        /// <summary>The IDE state sent with each message: only the latest one matters, the earlier ones are replaced to save context.</summary>
+        private static readonly System.Text.RegularExpressions.Regex IdeStateBlock =
+            new System.Text.RegularExpressions.Regex(@"<ide_state[^>]*>[\s\S]*?</ide_state>", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        /// <summary>
+        /// The messages with every IDE state but the latest one (in the user's text or a getIdeState result) replaced
+        /// by a short note: each is up to 30k characters and only the current one describes the IDE.
+        /// </summary>
+        internal static JArray WithLatestIdeState(IEnumerable<JObject> messages)
+        {
+            var copy = new JArray(messages.Select(m => m.DeepClone()));
+            var places = new List<(JObject Block, string Field)>();
+            foreach (var block in copy.OfType<JObject>().Where(m => (string)m["role"] == "user")
+                         .SelectMany(m => (m["content"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>()))
+            {
+                var field = (string)block["type"] == "text" ? "text" : (string)block["type"] == "tool_result" && block["content"]?.Type == JTokenType.String ? "content" : null;
+                if (field != null && ((string)block[field] ?? "").Contains("<ide_state")) places.Add((block, field));
+            }
+            foreach (var (block, field) in places.Take(Math.Max(0, places.Count - 1)))
+                block[field] = IdeStateBlock.Replace((string)block[field], "<ide_state>(earlier state omitted: see the latest one)</ide_state>");
+            return copy;
+        }
 
         private JObject Request(IReadOnlyList<AgentTool> all = null)
         {
@@ -432,7 +538,7 @@ namespace DilanCodeVS.Core.Agent
                 {
                     ["model"] = _model,
                     ["system"] = system,
-                    ["messages"] = new JArray(_messages.Select(m => m.DeepClone())),
+                    ["messages"] = WithLatestIdeState(_messages),
                     ["tools"] = tools,
                     ["max_tokens"] = MaxTokens,
                 };
@@ -509,6 +615,8 @@ namespace DilanCodeVS.Core.Agent
             if (name == ExitPlanTool && parentId == null) return await ExitPlanAsync(input, Reply, ct).ConfigureAwait(false);
             var tool = tools.FirstOrDefault(t => t.Name == name);
             if (tool == null) return Reply($"Unknown tool {name}. Available: {string.Join(", ", tools.Select(t => t.Name))}.", true);
+            var domainOfTool = ToolDomains.Of(name);
+            if (domainOfTool != null) lock (_loadedDomains) _loadedDomains.Add(domainOfTool);
             if (_mode == "plan" && tool.Kind != ToolKind.Read) return Reply("Plan mode: you may only read. Present your plan with ExitPlanMode.", true);
 
             var pre = await HookAsync("PreToolUse", name, new JObject { ["tool_name"] = name, ["tool_input"] = input.DeepClone() }, ct).ConfigureAwait(false);
@@ -684,6 +792,7 @@ namespace DilanCodeVS.Core.Agent
             var tools = Tools.Where(t => t.Name != TaskTool && t.Name != "TodoWrite" && t.Name != ExitPlanTool)
                 .Where(t => allowed == null || allowed.Any(a => a == t.Name || (a.StartsWith("mcp__") && t.Name.StartsWith(a.TrimEnd('*')))))
                 .Where(t => _mode != "plan" || t.Kind == ToolKind.Read)
+                .Where(t => allowed != null || !_options.ToolCatalog || t.Name == ToolDomains.LoadToolsName || OfferedTools(Tools).Any(o => o.Name == t.Name))
                 .ToList();
             var model = string.IsNullOrEmpty(definition.Model) || new[] { "inherit", "sonnet", "opus", "haiku" }.Contains(definition.Model.ToLowerInvariant())
                 ? _model : definition.Model;

@@ -144,6 +144,13 @@ Hooks, MCP servers and permission rules come from the solution's `.claude` folde
 
 Its instructions are much shorter than Claude Code's, which suits local models with a small context; small models still sometimes skip tools.
 
+To feel part of Visual Studio, the built-in agent:
+
+- Gets an `<ide_state>` block with each message (when *Include IDE context* is on): active document, caret, selection and the code on screen, the member at the caret, the symbol and warning under the mouse, the Error List and the compiler problems of the file, the last build, the debugger (exception, call stack, locals) and the Output window. Only the latest one stays in the conversation; `getIdeState` refreshes it.
+- Knows the solution from the start: its instructions include the projects and the source folders, without bin and obj.
+- Finds code like Ctrl+T with `searchCode` and asks the editor tooltip with `quickInfo`.
+- Starts with the essential tools only (files, search, shell, build, diagnostics, IDE state) and loads the others by domain (debugger, code, refactoring, testing, editor, profiling, ui, MCP servers) with `LoadTools`.
+
 ## Providers and models
 
 The provider is where the model runs; the [agent engine](#agent-engine) is who does the agent work (tools, permissions, edits, review marks) with it. Settings > Providers and models lists the providers; **Claude** (your subscription, through Claude Code) is always in the list but only used if you choose it:
@@ -282,8 +289,9 @@ The interface and the prompts sent by menus are in English. If you want answers 
 
 | Area | Tools |
 |---|---|
+| What the user is doing | `getIdeState` (also sent with each message as `<ide_state>`) |
 | Solution and build | `getSolutionInfo`, `getProjectGraph`, `buildSolution`, `getDiagnostics` |
-| Navigation (Roslyn, C#/VB) | `findSymbols`, `findReferences`, `findImplementations`, `callHierarchy`, `typeHierarchy` |
+| Navigation (Roslyn, C#/VB) | `searchCode` (Go to All, Ctrl+T), `quickInfo`, `findSymbols`, `findReferences`, `findImplementations`, `callHierarchy`, `typeHierarchy` |
 | Tests | `listTests`, `runTests` (can repeat to catch flaky tests), `debugTest` |
 | Debugger | `debugStart`, `debugControl`, `debugState`, `debugThreads`, `debugProcesses`, `debugAttach`, `setBreakpoint` (conditional, when-changed, tracepoint), `breakOnException`, `evaluateExpression` |
 | Performance and crashes | `profileSample`, `openDump` |

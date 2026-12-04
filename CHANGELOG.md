@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1
+
+- **The agent sees what you see.** With *Include IDE context* on, each message carries an `<ide_state>` block: the active document with the caret, the selection and the code on screen, the member the caret is in, where the mouse last rested (the symbol with its type and documentation, and the warning or error under it), the Error List and the compiler problems of the file, the last build, the debugger (exception, call stack, locals) and the Output window. Only the latest state is kept in the conversation. The new `getIdeState` tool refreshes it.
+- **`searchCode`**, like Go to All (Ctrl+T): types, members and files by name, CamelCase initials (`CuSe` finds `CustomerService`) or fragments, skipping bin and obj.
+- **`quickInfo`**: what the editor tooltip shows for a symbol at a line and column (kind, signature, type, documentation, declaration) plus the problems of that line.
+- **Built-in agent:** tools grouped by domain (debugger, code, refactoring, testing, editor, profiling, ui...). The model starts with the essential ones and loads a domain with `LoadTools` when it needs it, so small models are not swamped by fifty tool definitions. The instructions now include a map of the solution (projects and source folders) and tell the model to read the IDE state first, to search with `searchCode`, Grep, Glob and the new `LS`, and never to look in bin or obj. `Read` finds a file by name when the path is wrong.
+
 ## 1.3.0
 
 - **Network and proxy** (Settings > Providers and models): Windows proxy, manual address (with addresses reached directly) or no proxy; authentication with nothing, the Windows user (NTLM/Kerberos) or a user and password (stored encrypted). **Test these settings** explains a failure (407, wrong credentials, certificate); **Try every combination** finds the one that works.

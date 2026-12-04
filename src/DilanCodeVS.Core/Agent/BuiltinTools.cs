@@ -28,6 +28,9 @@ namespace DilanCodeVS.Core.Agent
             new AgentTool("Read",
                 "Read a text file. Returns its lines numbered from 1 (cat -n format). offset is the first line (1-based) and limit the number of lines; by default up to 2000 lines. Read a file before editing it.",
                 ToolKind.Read, AgentTool.SchemaOf("file_path:string:Absolute or solution-relative path!", "offset:integer", "limit:integer"), ReadAsync),
+            new AgentTool("LS",
+                "List a folder: its subfolders (ending in \\) and files with their size. Skips bin, obj, .git, .vs and similar build folders. path: absolute or solution-relative (default: the solution folder). Use it instead of PowerShell dir/Get-ChildItem.",
+                ToolKind.Read, AgentTool.SchemaOf("path:string"), ListAsync),
             new AgentTool("Glob",
                 "Find files by name pattern, such as **/*.cs or src/**/Program.cs. Returns paths, newest first. Skips bin, obj, .git and similar folders.",
                 ToolKind.Read, AgentTool.SchemaOf("pattern:string!", "path:string:Folder to search (default: the solution folder)"), GlobAsync),
@@ -95,14 +98,25 @@ namespace DilanCodeVS.Core.Agent
         {
             var path = Resolve(context, (string)input["file_path"]);
             CheckSecret(context, path);
-            if (Directory.Exists(path)) return Task.FromResult(ToolResult.Error("That is a folder. Use Glob to list files."));
-            if (!File.Exists(path)) return Task.FromResult(ToolResult.Error("File not found: " + path));
+            if (Directory.Exists(path)) return Task.FromResult(ToolResult.Error("That is a folder. Use LS to list it."));
+            string note = null;
+            if (!File.Exists(path))
+            {
+                // Small models often get the folder wrong: look for the file by name before failing.
+                var candidates = FindByName(context, (string)input["file_path"]);
+                if (candidates.Count != 1)
+                    return Task.FromResult(ToolResult.Error("File not found: " + path +
+                        (candidates.Count > 1 ? "\nFiles with that name:\n" + string.Join("\n", candidates.Take(20)) : " (no file with that name in the solution folder; use Glob or searchCode)")));
+                path = candidates[0];
+                CheckSecret(context, path);
+                note = $"(Not found where asked; this is {path})\n";
+            }
             var lines = File.ReadAllLines(path);
             context.ReadFiles.Add(path);
             var offset = Math.Max(1, (int?)input["offset"] ?? 1);
             var limit = Math.Max(1, Math.Min((int?)input["limit"] ?? 2000, 5000));
-            if (lines.Length == 0) return Task.FromResult(new ToolResult("(empty file)"));
-            var text = new StringBuilder();
+            if (lines.Length == 0) return Task.FromResult(new ToolResult(note + "(empty file)"));
+            var text = new StringBuilder(note ?? "");
             for (var i = offset - 1; i < lines.Length && i < offset - 1 + limit; i++)
             {
                 var line = lines[i].Length > 2000 ? lines[i].Substring(0, 2000) + "…" : lines[i];
@@ -111,6 +125,71 @@ namespace DilanCodeVS.Core.Agent
             if (offset - 1 + limit < lines.Length) text.Append($"… {lines.Length - (offset - 1 + limit)} more lines (use offset to read them)\n");
             return Task.FromResult(new ToolResult(text.ToString()));
         }
+
+        /// <summary>Files with the name of the given path under the working directory (and the folders of the open files), skipping build folders.</summary>
+        public static List<string> FindByName(ToolContext context, string requested)
+        {
+            var name = Path.GetFileName((requested ?? "").Trim().Trim('"').Replace('/', '\\'));
+            var found = new List<string>();
+            if (string.IsNullOrEmpty(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return found;
+            var roots = new[] { context.WorkingDirectory }.Concat(context.AdditionalDirectories ?? new List<string>()).Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var root in roots)
+            {
+                var pending = new Stack<string>();
+                pending.Push(root);
+                var visited = 0;
+                while (pending.Count > 0 && visited++ < 20000 && found.Count < 50)
+                {
+                    var folder = pending.Pop();
+                    try
+                    {
+                        foreach (var file in Directory.EnumerateFiles(folder, name)) found.Add(file);
+                        foreach (var child in Directory.EnumerateDirectories(folder))
+                            if (!SkippedFolders.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0) pending.Push(child);
+                    }
+                    catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException) { }
+                }
+            }
+            // The one whose path looks most like the requested one first.
+            var wanted = (requested ?? "").Replace('/', '\\').ToLowerInvariant();
+            return found.Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(f => CommonSuffix(f.ToLowerInvariant(), wanted)).ThenBy(f => f.Length).ToList();
+        }
+
+        private static int CommonSuffix(string a, string b)
+        {
+            var n = 0;
+            while (n < a.Length && n < b.Length && a[a.Length - 1 - n] == b[b.Length - 1 - n]) n++;
+            return n;
+        }
+
+        // ---------- LS ----------
+
+        private static Task<ToolResult> ListAsync(JObject input, ToolContext context, CancellationToken ct)
+        {
+            var path = string.IsNullOrWhiteSpace((string)input["path"]) ? context.WorkingDirectory : Resolve(context, (string)input["path"]);
+            if (File.Exists(path)) return Task.FromResult(ToolResult.Error("That is a file. Read it with Read."));
+            if (!Directory.Exists(path)) return Task.FromResult(ToolResult.Error("Folder not found: " + path));
+            var text = new StringBuilder(path.TrimEnd('\\') + "\\\n");
+            var skipped = new List<string>();
+            foreach (var folder in Directory.EnumerateDirectories(path).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                var folderName = Path.GetFileName(folder);
+                if (SkippedFolders.Contains(folderName)) { skipped.Add(folderName); continue; }
+                int count;
+                try { count = Directory.EnumerateFileSystemEntries(folder).Take(1000).Count(); }
+                catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException) { count = -1; }
+                text.Append("  ").Append(folderName).Append("\\").Append(count >= 0 ? $"  ({count}{(count == 1000 ? "+" : "")} entries)" : "  (no access)").Append('\n');
+            }
+            var files = Directory.EnumerateFiles(path).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var file in files.Take(500))
+                text.Append("  ").Append(Path.GetFileName(file)).Append("  ").Append(Size(new FileInfo(file).Length)).Append('\n');
+            if (files.Count > 500) text.Append($"  … {files.Count - 500} more files (use Glob)\n");
+            if (skipped.Count > 0) text.Append($"(Skipped build and tool folders: {string.Join(", ", skipped)})\n");
+            return Task.FromResult(new ToolResult(text.ToString()));
+        }
+
+        private static string Size(long bytes) => bytes < 1024 ? bytes + " B" : bytes < 1024 * 1024 ? (bytes / 1024) + " KB" : (bytes / (1024 * 1024)) + " MB";
 
         // ---------- Glob ----------
 

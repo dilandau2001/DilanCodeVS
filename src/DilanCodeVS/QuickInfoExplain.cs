@@ -53,6 +53,8 @@ namespace DilanCodeVS
 
                 // On an error or warning: fix and explain it.
                 var problem = ProblemAt(point.Value);
+                // The agent knows where the mouse is (the <ide_state> block).
+                IdeHover.Record(_buffer, point.Value, problem.message);
                 if (problem.span.HasValue)
                 {
                     var number = line.LineNumber;

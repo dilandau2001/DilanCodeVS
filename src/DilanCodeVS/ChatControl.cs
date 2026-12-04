@@ -324,7 +324,7 @@ namespace DilanCodeVS
                 // The IDE block goes after the text so /... commands stay first.
                 if ((bool?)message["includeContext"] == true && !text.StartsWith("/", StringComparison.Ordinal))
                 {
-                    var context = IdeContext();
+                    var context = await IdeContextAsync();
                     if (context != null) content.Add(new JObject { ["type"] = "text", ["text"] = context });
                 }
                 if (!text.StartsWith("/", StringComparison.Ordinal))
@@ -346,9 +346,24 @@ namespace DilanCodeVS
 
         /// <summary>Sends a request from a Visual Studio menu to the active tab.</summary>
         public void Ask(string prompt) => Post("prompt", new { text = prompt });
-        private string IdeContext()
+        /// <summary>
+        /// What the user is doing in Visual Studio (file, caret, code on screen, mouse, problems, build, debugger and
+        /// output) for the agent. Only the open file or the selection if the full state is not available.
+        /// </summary>
+        private async System.Threading.Tasks.Task<string> IdeContextAsync()
         {
-            ThreadHelper.ThrowIfNotOnUIThread();
+            var tools = AgentTools.Instance;
+            if (tools != null)
+            {
+                try
+                {
+                    using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(8)))
+                        return await tools.IdeStateAsync(timeout.Token);
+                }
+                catch (Exception ex) when (!(ex is OutOfMemoryException)) { /* the short form below */ }
+                finally { await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(); }
+            }
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var selection = _package.Host.ReadSelection();
             if (selection == null) return null;
             if (selection.IsEmpty)

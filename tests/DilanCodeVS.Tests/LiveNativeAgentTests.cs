@@ -119,5 +119,87 @@ namespace DilanCodeVS.Tests
                 catch (IOException) { }
             }
         }
+            [Fact]
+        public async Task A_local_model_reads_the_IDE_state_and_loads_the_debugger_tools()
+        {
+            if (string.IsNullOrEmpty(Model)) return;
+            var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "native-live-" + Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                var evaluated = new System.Collections.Generic.List<string>();
+                var ide = new[]
+                {
+                    new AgentTool("mcp__visualstudio__getIdeState", "What the user is doing in Visual Studio now.", ToolKind.Read, AgentTool.SchemaOf(),
+                        (i, c, ct) => Task.FromResult(new ToolResult(State))),
+                    new AgentTool("mcp__visualstudio__evaluateExpression", "Evaluate an expression in the current stack frame while the debugger is paused.",
+                        ToolKind.Execute, AgentTool.SchemaOf("expression:string!"),
+                        (i, c, ct) => { lock (evaluated) evaluated.Add((string)i["expression"]); return Task.FromResult(new ToolResult("{\"valid\":true,\"type\":\"decimal\",\"value\":\"42.50\"}")); }),
+                    new AgentTool("mcp__visualstudio__debugControl", "Control the debugger: continue, stepOver, stepInto, stepOut, pause, stop.",
+                        ToolKind.Execute, AgentTool.SchemaOf("action:string!"), (i, c, ct) => Task.FromResult(new ToolResult("ok"))),
+                };
+                using (var session = new NativeAgentSession(new NativeAgentOptions
+                {
+                    Provider = new ProviderSettings { Kind = ProviderKind.OpenAICompatible, BaseUrl = "http://localhost:1234/v1", Model = Model },
+                    WorkingDirectory = folder,
+                    PermissionMode = "bypassPermissions",
+                    Home = Path.Combine(folder, "home"),
+                    Tools = BuiltinTools.All().Concat(ide).ToList(),
+                    ToolCatalog = true,
+                }))
+                {
+                    var messages = new BlockingCollection<JObject>();
+                    session.MessageReceived += messages.Add;
+                    session.Start();
+                    var tools = new System.Collections.Generic.List<string>();
+
+                    async Task<string> AskAsync(string text)
+                    {
+                        await session.SendUserTextAsync(text + "\n" + State);
+                        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(6)))
+                            foreach (var message in messages.GetConsumingEnumerable(timeout.Token))
+                            {
+                                if ((string)message["type"] == "assistant")
+                                    foreach (var block in message["message"]["content"].OfType<JObject>().Where(b => (string)b["type"] == "tool_use"))
+                                    {
+                                        tools.Add((string)block["name"]);
+                                        _output.WriteLine("tool: " + block["name"] + " " + block["input"]);
+                                    }
+                                if ((string)message["type"] == "result") { _output.WriteLine("result: " + message["result"]); return (string)message["result"]; }
+                            }
+                        throw new TimeoutException();
+                    }
+
+                    var why = await AskAsync("Why did it stop?");
+                    Assert.Contains("null", why, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("customer", why, StringComparison.OrdinalIgnoreCase);
+
+                    await AskAsync("Use the debugger to evaluate order.Total and tell me its value.");
+                    Assert.Contains(evaluated, e => e.Replace(" ", "").Contains("order.Total"));
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(folder, true); }
+                catch (IOException) { }
+            }
+        }
+
+        private const string State =
+            "<ide_state time=\"10:15:02\">\n" +
+            "Solution: C:/work/Shop/Shop.sln (Debug|Any CPU); startup project: Shop.Api\n" +
+            "Active document: C:/work/Shop/src/Shop.Api/Orders.cs, caret at line 12, column 9\n" +
+            "On screen (lines 8-14; > marks the caret line):\n" +
+            "      8|     public decimal Checkout(Order order)\n" +
+            "      9|     {\n" +
+            "     10|         var customer = _customers.Find(order.CustomerId);\n" +
+            "     11|         var total = order.Total;\n" +
+            ">    12|         return total - customer.Discount;\n" +
+            "     13|     }\n" +
+            "The caret is in: method Shop.Api.Orders.Checkout(Order)\n" +
+            "Debugger: PAUSED (dbgEventReasonExceptionThrown)\n" +
+            "  Exception: System.NullReferenceException: Object reference not set to an instance of an object.\n" +
+            "  Call stack:\n    #0 Shop.Api.Orders.Checkout(Order order)  src/Shop.Api/Orders.cs:12\n    #1 Shop.Api.Program.Main()  src/Shop.Api/Program.cs:9\n" +
+            "  Locals of the current frame:\n    order (Shop.Api.Order) = {Order 17}\n    customer (Shop.Api.Customer) = null\n    total (decimal) = 42.50\n" +
+            "</ide_state>";
     }
 }

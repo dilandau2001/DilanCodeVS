@@ -40,13 +40,14 @@ namespace DilanCodeVS
             var dte = (DTE2)await package.GetServiceAsync(typeof(DTE));
             var components = (IComponentModel)await package.GetServiceAsync(typeof(SComponentModel));
             var tools = new AgentTools(host, dte, components.GetService<VisualStudioWorkspace>());
+            Instance = tools;
             return tools.Describe();
         }
 
         private IReadOnlyList<IdeTool> Describe()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            return CoreTools().Concat(CodeTools()).Concat(TestTools()).Concat(DebuggerTools()).Concat(InfoTools()).Concat(ReviewTools()).Concat(ProfilingTools()).Concat(RefactorTools()).Concat(UiTools()).ToList();
+            return CoreTools().Concat(StateTools()).Concat(CodeTools()).Concat(TestTools()).Concat(DebuggerTools()).Concat(InfoTools()).Concat(ReviewTools()).Concat(ProfilingTools()).Concat(RefactorTools()).Concat(UiTools()).ToList();
         }
 
         private IdeTool[] CoreTools() => new[]

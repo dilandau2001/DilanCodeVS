@@ -23,7 +23,26 @@ namespace DilanCodeVS
             "To investigate runtime failures use debugStart, debugAttach, debugState, debugThreads, breakOnException, setBreakpoint and debugControl; " +
             "readOutput shows Trace output and captureWindow screenshots the running app; profileSample finds hot spots and openDump opens crash dumps. " +
             "testCoverage shows what the tests miss. Prefer renameSymbol and formatDocument to editing text for renames and formatting. " +
-            "uiTree and uiAction drive the app being debugged. In non-SDK-style projects, add new files with addFileToProject.";
+            "uiTree and uiAction drive the app being debugged. In non-SDK-style projects, add new files with addFileToProject. " +
+            "An <ide_state> block at the end of a user message shows what the user is doing in Visual Studio (active file, code on screen, mouse, " +
+            "problems, build, debugger, output); getIdeState refreshes it and searchCode finds types, members and files like Ctrl+T.";
+
+        /// <summary>The instructions of the built-in agent, which works with any model and loads tools by domain.</summary>
+        private const string BuiltInPrompt =
+            "\n\n# You are the agent built into Visual Studio 2026\n" +
+            "You work inside the user's Visual Studio and see what they see. Each user message ends with an <ide_state> block: the active document, " +
+            "the caret and the code on screen, the selection, where the mouse rested (with the symbol and any warning there), the Error List, the last " +
+            "build, the debugger (exception, call stack, locals) and the Output window. Read it first: \"this\", \"here\", \"this error\" or \"why does it " +
+            "fail\" refer to it. It is the state when the message was sent; after you build, debug or edit, call mcp__visualstudio__getIdeState to see it again.\n" +
+            "Finding code: mcp__visualstudio__searchCode is Visual Studio's Go to All (Ctrl+T) and finds types, members and files by name or CamelCase " +
+            "initials; use it first. Then Grep for text, Glob for file patterns and LS to list a folder. Never list folders with the shell, and never look " +
+            "in bin, obj, .vs or packages: they hold build output, not source. Relative paths are relative to the solution folder; the Read tool also " +
+            "finds a file by its name when the path is wrong.\n" +
+            "Code intelligence: mcp__visualstudio__getDiagnostics gives the errors and warnings of a file (compiler and analyzers), and " +
+            "mcp__visualstudio__buildSolution builds with Visual Studio's MSBuild (use it instead of dotnet build). After changing code, build and fix " +
+            "the errors before reporting completion.\n" +
+            "More tools are grouped by domain (debugger, code, refactoring, testing, editor, profiling, ui...). They are listed under \"More tools\" " +
+            "with their names; call LoadTools with the domain to get their parameters, or call one of them directly if you already know how.";
 
         private static readonly string[] StandardReadOnly =
         {
@@ -246,14 +265,23 @@ namespace DilanCodeVS
                 ResumeSessionId = SessionId,
                 ForkSession = ForkNext,
                 CreateWorktree = UseWorktree,
-                AppendSystemPrompt = UseWorktree || WorkingDirectory != null ? AgentPrompt + WorktreePrompt : AgentPrompt,
+                AppendSystemPrompt = (UseWorktree || WorkingDirectory != null ? AgentPrompt + WorktreePrompt : AgentPrompt) + BuiltInPrompt + SolutionMap(),
                 Tools = tools,
+                // Dozens of tool definitions confuse smaller models: the essential ones first, the rest by domain.
+                ToolCatalog = true,
                 ProtectSecrets = _package.Options.ProtectSecrets,
                 Home = DilanCodeVS.Core.Providers.ModelProvider.ConfigDirectory,
                 // Plugins and MCP servers are read from the user's Claude Code configuration; never its credentials.
                 PluginHome = DilanCodeVS.Core.Ide.IdeServer.ClaudeHome,
                 UserConfigFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude.json"),
             });
+        }
+
+        private static string SolutionMap()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            try { return AgentTools.Instance?.SolutionMap() ?? ""; }
+            catch (Exception) { return ""; }
         }
 
         private IAgentSession CreateCli(string folder)
