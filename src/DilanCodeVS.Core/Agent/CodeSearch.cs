@@ -14,7 +14,7 @@ namespace DilanCodeVS.Core.Agent
     {
         /// <summary>Folders that hold build output or tools, never source.</summary>
         public static readonly HashSet<string> SkippedFolders = new HashSet<string>(
-            new[] { ".git", ".vs", "bin", "obj", "node_modules", "packages", ".idea", "TestResults", "artifacts", ".claude" }, StringComparer.OrdinalIgnoreCase);
+            new[] { ".git", ".vs", "bin", "obj", "node_modules", "packages", ".idea", "TestResults", "artifacts", ".claude", "CMakeFiles" }, StringComparer.OrdinalIgnoreCase);
 
         private static readonly HashSet<string> SourceExtensions = new HashSet<string>(
             new[] { ".cs", ".vb", ".fs", ".xaml", ".razor", ".cshtml", ".vbhtml", ".aspx", ".ascx", ".cpp", ".c", ".h", ".hpp", ".ts", ".tsx", ".js", ".jsx",

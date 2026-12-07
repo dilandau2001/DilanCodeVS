@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
@@ -109,6 +109,12 @@ namespace DilanCodeVS.Core.Providers
 
         public string ActiveId { get; set; } = ClaudeId;
 
+        /// <summary>
+        /// Models billed per use (OpenAI, Anthropic API, Gemini, paid OpenRouter models...) are offered and used only
+        /// when this is on. Off: only free ones (see <see cref="ProviderCost"/>).
+        /// </summary>
+        public bool AllowPaid { get; set; }
+
         [JsonIgnore]
         public ProviderProfile Claude => Providers.First(p => p.IsClaude);
 
@@ -129,6 +135,12 @@ namespace DilanCodeVS.Core.Providers
             {
                 try { configuration = JsonConvert.DeserializeObject<ProviderConfiguration>(json); }
                 catch (JsonException) { configuration = null; }
+                // Saved before paid models had to be turned on: whoever was already using a paid one chose it on purpose.
+                if (configuration != null && json.IndexOf("\"AllowPaid\"", StringComparison.Ordinal) < 0)
+                {
+                    var active = configuration.Providers?.FirstOrDefault(p => p != null && p.Id == configuration.ActiveId);
+                    configuration.AllowPaid = active != null && ProviderCost.IsPaid(active.Kind, active.BaseUrl, active.Model);
+                }
             }
 
             if (configuration == null)

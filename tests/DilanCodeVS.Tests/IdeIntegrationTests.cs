@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -85,6 +85,10 @@ namespace DilanCodeVS.Tests
             Assert.Null(ToolDomains.Of("mcp__visualstudio__getIdeState"));
             Assert.Null(ToolDomains.Of("mcp__visualstudio__searchCode"));
             Assert.Null(ToolDomains.Of("mcp__visualstudio__buildSolution"));
+            Assert.Null(ToolDomains.Of("mcp__visualstudio__runTests"));
+            Assert.Null(ToolDomains.Of("mcp__visualstudio__debugTest"));
+            Assert.Equal("testing", ToolDomains.Of("mcp__visualstudio__listTests"));
+            Assert.Contains("debugger", ToolDomains.FollowersOf("mcp__visualstudio__debugTest"));
             Assert.Null(ToolDomains.Of("Read"));
             Assert.Null(ToolDomains.Of("Grep"));
         }
@@ -141,6 +145,47 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public async Task An_edit_of_text_seen_on_screen_works_without_reading_the_file_first()
+        {
+            var path = Create(@"Tests\OrderTests.cs", "class T\r\n{\r\n    void A() => Assert.Equal(51m, Total());\r\n}\r\n");
+            var context = new ToolContext { WorkingDirectory = _folder };
+            var edit = BuiltinTools.All().Single(t => t.Name == "Edit");
+
+            var wrong = await edit.RunAsync(new JObject { ["file_path"] = @"Tests\OrderTests.cs", ["old_string"] = "Assert.Equal(52m", ["new_string"] = "x" }, context, CancellationToken.None);
+            Assert.True(wrong.IsError);
+            Assert.Contains("Read the file first", wrong.Text);
+
+            var right = await edit.RunAsync(new JObject { ["file_path"] = @"Tests\OrderTests.cs", ["old_string"] = "Assert.Equal(51m", ["new_string"] = "Assert.Equal(50m" }, context, CancellationToken.None);
+            Assert.False(right.IsError, right.Text);
+            Assert.Contains("Assert.Equal(50m, Total());\r\n", File.ReadAllText(path));
+        }
+
+        [Fact]
+        public async Task An_edit_copied_from_Read_with_its_line_numbers_and_another_indentation_is_repaired_when_unambiguous()
+        {
+            var path = Create(@"Shop\Checkout.cs", "class C\r\n{\r\n    decimal Pay()\r\n    {\r\n        var vat = Tax.Vat(goods)\r\n        return Loyality.Points(vat);\r\n    }\r\n}\r\n");
+            var context = new ToolContext { WorkingDirectory = _folder };
+            var edit = BuiltinTools.All().Single(t => t.Name == "Edit");
+
+            // What Gemma sent: the "    21\t" of Read, and 4 spaces where the file has 8.
+            var result = await edit.RunAsync(new JObject
+            {
+                ["file_path"] = @"Shop\Checkout.cs",
+                ["old_string"] = "    5\t    var vat = Tax.Vat(goods)\n    6\t    return Loyality.Points(vat);",
+                ["new_string"] = "    5\t    var vat = Tax.Vat(goods);\n    6\t    return Loyalty.Points(vat);",
+            }, context, CancellationToken.None);
+
+            Assert.False(result.IsError, result.Text);
+            Assert.Contains("line numbers of Read were removed", result.Text);
+            Assert.Equal("class C\r\n{\r\n    decimal Pay()\r\n    {\r\n        var vat = Tax.Vat(goods);\r\n        return Loyalty.Points(vat);\r\n    }\r\n}\r\n", File.ReadAllText(path));
+
+            // The same line twice in the file: no guessing.
+            Create(@"Shop\Twice.cs", "class T\r\n{\r\n    int a = 1;\r\n    void M() { }\r\n        int a = 1;\r\n}\r\n");
+            var ambiguous = await edit.RunAsync(new JObject { ["file_path"] = @"Shop\Twice.cs", ["old_string"] = "  int a = 1;", ["new_string"] = "  int a = 2;" }, context, CancellationToken.None);
+            Assert.True(ambiguous.IsError);
+        }
+
+        [Fact]
         public async Task The_model_starts_with_the_essential_tools_and_loads_a_domain_when_it_needs_it()
         {
             var debugCalls = 0;
@@ -188,6 +233,161 @@ namespace DilanCodeVS.Tests
             Assert.Contains("mcp__visualstudio__debugState", Tools(1));
             Assert.Equal(1, debugCalls);
         }
+
+        private static AgentTool Ide(string name, ToolKind kind = ToolKind.Read) =>
+            new AgentTool("mcp__visualstudio__" + name, name, kind, AgentTool.SchemaOf(), (i, c, ct) => Task.FromResult(new ToolResult(name + " result")));
+
+        private async Task<(NativeAgentTests.ScriptedModel Model, List<string> Results, JObject Result)> RunAsync(
+            Action<NativeAgentTests.ScriptedModel> script, string prompt, IEnumerable<AgentTool> extra, bool catalog)
+        {
+            var model = new NativeAgentTests.ScriptedModel();
+            script(model);
+            var home = Directory.CreateDirectory(Path.Combine(_folder, "home-" + Guid.NewGuid().ToString("N"))).FullName;
+            var session = new NativeAgentSession(new NativeAgentOptions
+            {
+                Provider = new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://model.test", Model = "test-model" },
+                WorkingDirectory = _folder,
+                Home = home,
+                Handler = model,
+                Tools = BuiltinTools.All().Concat(extra).ToList(),
+                ToolCatalog = catalog,
+            });
+            var messages = new BlockingCollection<JObject>();
+            session.MessageReceived += messages.Add;
+            session.Start();
+            await session.SendUserTextAsync(prompt);
+            var results = new List<string>();
+            JObject result = null;
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                foreach (var message in messages.GetConsumingEnumerable(timeout.Token))
+                {
+                    if ((string)message["type"] == "user")
+                        results.AddRange(message["message"]["content"].Select(c => c["content"]?.ToString()));
+                    if ((string)message["type"] == "result") { result = message; break; }
+                }
+            session.Dispose();
+            return (model, results, result);
+        }
+
+        [Fact]
+        public async Task A_listener_that_throws_does_not_stop_the_agent()
+        {
+            Create("note.txt", "hello");
+            var model = new NativeAgentTests.ScriptedModel();
+            model.ToolCall("Read", new JObject { ["file_path"] = "note.txt" });
+            model.Text("It says hello.");
+            var session = new NativeAgentSession(new NativeAgentOptions
+            {
+                Provider = new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://model.test", Model = "test-model" },
+                WorkingDirectory = _folder,
+                Home = Directory.CreateDirectory(Path.Combine(_folder, "home-throws")).FullName,
+                Handler = model,
+                Tools = BuiltinTools.All(),
+            });
+            session.MessageReceived += m => throw new InvalidOperationException("only on the UI thread");
+            var messages = new BlockingCollection<JObject>();
+            session.MessageReceived += messages.Add;
+            session.Start();
+            await session.SendUserTextAsync("What does note.txt say?");
+            JObject result = null;
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                foreach (var message in messages.GetConsumingEnumerable(timeout.Token))
+                    if ((string)message["type"] == "result") { result = message; break; }
+            session.Dispose();
+
+            Assert.Equal("It says hello.", (string)result["result"]);
+        }
+
+        [Fact]
+        public async Task The_test_tools_are_offered_from_the_start_and_a_named_tool_loads_its_domain()
+        {
+            var tools = new[] { Ide("runTests", ToolKind.Execute), Ide("debugTest", ToolKind.Execute), Ide("listTests"), Ide("debugState"), Ide("findReferences") };
+            var run = await RunAsync(m => m.Text("ok"), "List them with listTests and then run them", tools, true);
+
+            var offered = run.Model.Requests[0]["tools"].Select(t => (string)t["name"]).ToList();
+            Assert.Contains("mcp__visualstudio__runTests", offered);
+            Assert.Contains("mcp__visualstudio__debugTest", offered);
+            Assert.Contains("mcp__visualstudio__listTests", offered);       // named by the user
+            Assert.DoesNotContain("mcp__visualstudio__findReferences", offered);
+            Assert.DoesNotContain("mcp__visualstudio__debugState", offered);
+        }
+
+        [Fact]
+        public async Task Debugging_a_test_loads_the_debugger_tools()
+        {
+            var tools = new[] { Ide("debugTest", ToolKind.Execute), Ide("debugState") };
+            var run = await RunAsync(m => { m.ToolCall("mcp__visualstudio__debugTest", new JObject()); m.Text("paused"); }, "Why does it fail?", tools, true);
+
+            Assert.Contains("mcp__visualstudio__debugState", run.Model.Requests[1]["tools"].Select(t => (string)t["name"]));
+        }
+
+        [Fact]
+        public async Task A_model_that_only_reads_different_things_is_nudged_and_then_stopped()
+        {
+            var names = Enumerable.Range(0, 30).Select(i => "read" + i).ToList();
+            var tools = names.Select(n => Ide(n)).ToList();
+            var run = await RunAsync(m => { foreach (var n in names) m.ToolCall("mcp__visualstudio__" + n, new JObject()); m.Text("never"); },
+                "Fix the tests", tools, false);
+
+            Assert.Contains("read in a row", run.Results[RepeatGuard.WanderNudgeAt - 1]);
+            Assert.DoesNotContain("read in a row", run.Results[RepeatGuard.WanderNudgeAt - 2]);
+            Assert.Equal(RepeatGuard.WanderStopAt, run.Results.Count);
+            Assert.Contains("reads in a row without changing anything", (string)run.Result["result"]);
+        }
+
+        [Fact]
+        public async Task Reads_that_are_not_run_because_they_repeat_also_count_as_wandering()
+        {
+            // As Gemma did: new reads mixed with the same ones again (those are answered without running).
+            var names = Enumerable.Range(0, 12).Select(i => "read" + i).ToList();
+            var tools = names.Select(n => Ide(n)).ToList();
+            var run = await RunAsync(m =>
+            {
+                foreach (var n in names) for (var k = 0; k < RepeatGuard.NudgeAt; k++) m.ToolCall("mcp__visualstudio__" + n, new JObject());
+                m.Text("never");
+            }, "Fix the build", tools, false);
+
+            Assert.Equal(RepeatGuard.WanderStopAt, run.Results.Count);
+            Assert.Contains("reads in a row without changing anything", (string)run.Result["result"]);
+        }
+
+        [Fact]
+        public async Task A_model_that_repeats_the_same_call_is_nudged_and_then_stopped()
+        {
+            Create("note.txt", "hello");
+            var model = new NativeAgentTests.ScriptedModel();
+            for (var i = 0; i < 8; i++) model.ToolCall("Read", new JObject { ["file_path"] = "note.txt" });
+            model.Text("never reached");
+            var home = Directory.CreateDirectory(Path.Combine(_folder, "home")).FullName;
+            var session = new NativeAgentSession(new NativeAgentOptions
+            {
+                Provider = new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://model.test", Model = "test-model" },
+                WorkingDirectory = _folder,
+                Home = home,
+                Handler = model,
+                Tools = BuiltinTools.All(),
+            });
+            var messages = new BlockingCollection<JObject>();
+            session.MessageReceived += messages.Add;
+            session.Start();
+            await session.SendUserTextAsync("Read note.txt");
+            var results = new List<string>();
+            JObject result = null;
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                foreach (var message in messages.GetConsumingEnumerable(timeout.Token))
+                {
+                    if ((string)message["type"] == "user")
+                        results.AddRange(message["message"]["content"].Select(c => (string)c["content"]));
+                    if ((string)message["type"] == "result") { result = message; break; }
+                }
+            session.Dispose();
+
+            Assert.Contains("hello", results[0]);
+            Assert.Contains("hello", results[1]);
+            Assert.StartsWith("Not run: you already called Read", results[2]);
+            Assert.Equal(RepeatGuard.StopAt, results.Count);
+            Assert.Contains("Stopped: the model kept calling Read", (string)result["dilan_note"]);
+            Assert.Equal(RepeatGuard.StopAt + 1, model.Requests.Count);   // the last one asks for a summary, without tools
+        }
     }
 }
-

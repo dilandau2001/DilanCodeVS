@@ -63,7 +63,7 @@ namespace DilanCodeVS
             try
             {
                 string answer;
-                using (var completer = package.CreateCompleter(folder, package.Options.Model, EditBlocks.SystemPrompt))
+                using (var completer = package.CreateCompleter(folder, package.Options.Model, EditBlocks.FixSystemPrompt))
                 using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3)))
                     answer = await completer.CompleteAsync(EditBlocks.BuildPrompt(Path.GetFileName(path), before, line + 1, lineText, problem),
                         timeout.Token, keepWarm: false, raw: true);
@@ -76,14 +76,16 @@ namespace DilanCodeVS
                 }
                 var after = EditBlocks.Apply(before, answer);
                 ChangeReview.Instance.Remember(path, before);
+                ChangeReview.Instance.Reasons.Forget(path);
+                ChangeReview.Instance.Reasons.Add(path, null, EditBlocks.Reason(answer));
                 ChangeReview.Replace(buffer, after);
                 ChangeReview.Instance.Refresh();
-                package.Host.Status("Dilan proposed a fix: review it with Keep or Undo.");
+                package.Host.Status("Dilan proposed a fix: review it with Keep or Undo (💡 says why).");
             }
             finally { _running = false; }
         }
 
-        private static async System.Threading.Tasks.Task<List<string>> ProblemsAsync(DilanCodePackage package, string path, int line)
+        internal static async System.Threading.Tasks.Task<List<string>> ProblemsAsync(DilanCodePackage package, string path, int line)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var problems = new List<string>();

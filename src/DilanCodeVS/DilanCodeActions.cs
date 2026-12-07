@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.Linq;
@@ -12,6 +12,7 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Utilities;
+using Act = DilanCodeVS.Core.Prompts.DilanAction;
 
 namespace DilanCodeVS
 {
@@ -38,6 +39,8 @@ namespace DilanCodeVS
             /// <summary>For the prompt: "the method Main (lines 10-20 of C:\...\Program.cs)".</summary>
             public string Description { get; set; }
             public Span Span { get; set; }
+            /// <summary>The full name of the test method or test class, if it is one.</summary>
+            public string Test { get; set; }
         }
 
         private sealed class Source : ISuggestedActionsSource
@@ -79,8 +82,15 @@ namespace DilanCodeVS
                     var package = DilanCodePackage.Instance;
                     package?.Run(() => package.AskAsync(prompt));
                 }
-                yield return new DilanAction("Explain", () => Ask($"Explain {about}: what it does, how and why. Do not change anything."));
-                yield return new DilanAction("Edit with instructions…", () =>
+                if (target.Test != null)
+                {
+                    // One test: find out why it fails (running and debugging it, without changing anything), or fix it.
+                    var test = $"{target.Test} ({about})";
+                    foreach (var action in new[] { Act.InvestigateTest, Act.FixTest })
+                        yield return new DilanAction(action.Name, () => Ask(action.Prompt(test)));
+                }
+                yield return new DilanAction(Act.Explain.Name, () => Ask(Act.Explain.Prompt(about)));
+                yield return new DilanAction("Edit with Instructions…", () =>
                 {
                     // Inline chat works on the selection: select the target first.
                     var snapshot = _view.TextSnapshot;
@@ -89,12 +99,9 @@ namespace DilanCodeVS
                     var package = DilanCodePackage.Instance;
                     package?.Run(() => InlineChat.RunAsync(package));
                 });
-                yield return new DilanAction("Add documentation", () => Ask($"Add documentation comments to {about}, following the style of the file."));
-                yield return new DilanAction("Write unit tests", () => Ask($"Write unit tests for {about}, following the conventions of the solution, and run them."));
-                yield return new DilanAction("Simplify", () => Ask($"Simplify {about} without changing its behaviour, and build to check."));
-                yield return new DilanAction("Find bugs", () => Ask($"Review {about} for bugs and risks. Do not change anything."));
-                yield return new DilanAction("Suggest better names", () => Ask($"Suggest better names for the identifiers in {about}. Do not change anything yet."));
-                yield return new DilanAction("Add to chat", () =>
+                foreach (var action in new[] { Act.Document, Act.WriteTests, Act.Simplify, Act.FindBugs, Act.FindAndFixBugs, Act.BetterNames })
+                    yield return new DilanAction(action.Name, () => Ask(action.Prompt(about)));
+                yield return new DilanAction("Add to Chat", () =>
                 {
                     var package = DilanCodePackage.Instance;
                     package?.Run(() => package.MentionAsync(target.Path, target.StartLine, target.EndLine));
@@ -151,8 +158,21 @@ namespace DilanCodeVS
                         Description = $"the {kind} {symbol.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat)} " +
                                       $"(lines {lines.StartLinePosition.Line + 1}-{lines.EndLinePosition.Line + 1} of {path})",
                         Span = new Span(node.Span.Start, node.Span.Length),
+                        Test = TestName(symbol),
                     };
                 }
+                return null;
+            }
+
+            private static readonly string[] TestAttributes =
+                { "FactAttribute", "TheoryAttribute", "TestAttribute", "TestCaseAttribute", "TestCaseSourceAttribute", "TestMethodAttribute", "DataTestMethodAttribute" };
+
+            /// <summary>"Namespace.Class.Method" of a test method (xUnit, NUnit, MSTest), or of a test class; otherwise null.</summary>
+            private static string TestName(ISymbol symbol)
+            {
+                bool IsTest(IMethodSymbol method) => method.GetAttributes().Any(a => TestAttributes.Contains(a.AttributeClass?.Name));
+                if (symbol is IMethodSymbol test && IsTest(test)) return test.ContainingType.ToDisplayString() + "." + test.Name;
+                if (symbol is INamedTypeSymbol type && type.GetMembers().OfType<IMethodSymbol>().Any(IsTest)) return type.ToDisplayString();
                 return null;
             }
 

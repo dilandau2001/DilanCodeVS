@@ -15,6 +15,14 @@ namespace DilanCodeVS.Core.Cli
         public const string SystemPrompt =
             "You fix a problem in one source file. Reply only with SEARCH and REPLACE edit blocks in the format the user gives, no prose.";
 
+        /// <summary>For a fix: a line saying why, shown to the user next to the change, then the blocks.</summary>
+        public const string FixSystemPrompt =
+            "You fix a problem in one source file. Reply with one line starting with Why: and then SEARCH and REPLACE edit blocks in the format the user gives, no other prose.";
+
+        private const string WhyFormat =
+            "Start your reply with one line: Why: followed by one or two sentences on what causes the problem and why your change fixes it " +
+            "(the user reads it next to the change to decide whether to keep it). Then the blocks.\n";
+
         private const string Format =
             "Reply with one or more blocks in exactly this format:\n" +
             "<<<<<<< SEARCH\n(lines copied exactly from the file)\n=======\n(replacement lines)\n>>>>>>> REPLACE\n" +
@@ -24,7 +32,18 @@ namespace DilanCodeVS.Core.Cli
             @"^<{7} SEARCH\n(.*?)^={7}\n(.*?)^>{7} REPLACE", RegexOptions.Multiline | RegexOptions.Singleline);
 
         public static string BuildPrompt(string fileName, string contents, int line, string lineText, string problem) =>
-            $"{Format}\n\nFile: {fileName}\n<file>\n{contents}\n</file>\nProblem at line {line}: {problem}\nThe line is: {lineText.Trim()}";
+            $"{WhyFormat}{Format}\n\nFile: {fileName}\n<file>\n{contents}\n</file>\nProblem at line {line}: {problem}\nThe line is: {lineText.Trim()}";
+
+        /// <summary>The explanation the model gave before the blocks (the Why: line), or null.</summary>
+        public static string Reason(string answer)
+        {
+            if (string.IsNullOrWhiteSpace(answer)) return null;
+            var text = answer.Replace("\r\n", "\n");
+            var first = text.IndexOf("<<<<<<< SEARCH", StringComparison.Ordinal);
+            var before = (first >= 0 ? text.Substring(0, first) : text).Trim();
+            var why = Regex.Match(before, @"^[\s*]*(Why|Por qu[eé])[\s*]*:\s*(.+)$", RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            return EditReasons.Clean(why.Success ? why.Groups[2].Value : before);
+        }
 
         /// <summary>Next edit: from what the user just changed, what else is missing in the file.</summary>
         public static string BuildNextEditPrompt(string fileName, string previous, string contents)

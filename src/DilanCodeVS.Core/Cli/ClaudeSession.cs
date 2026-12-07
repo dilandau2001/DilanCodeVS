@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -40,6 +40,8 @@ namespace DilanCodeVS.Core.Cli
         public bool ProtectSecrets { get; set; }
         /// <summary>Folder outside the project that Claude can access (attachments).</summary>
         public string AdditionalDirectory { get; set; }
+        /// <summary>More folders Claude can read and edit: the sources of a solution generated in a build folder.</summary>
+        public List<string> SourceDirectories { get; set; } = new List<string>();
         /// <summary>After each turn the CLI proposes the next message (uses some quota).</summary>
         public bool PromptSuggestions { get; set; }
         /// <summary>Conecta con Claude in Chrome.</summary>
@@ -109,6 +111,8 @@ namespace DilanCodeVS.Core.Cli
             if (_options.PromptSuggestions) args.AddRange(new[] { "--prompt-suggestions", "true" });
             if (_options.Chrome) args.Add("--chrome");
             if (!string.IsNullOrEmpty(_options.AdditionalDirectory)) args.AddRange(new[] { "--add-dir", _options.AdditionalDirectory });
+            foreach (var folder in _options.SourceDirectories ?? new List<string>())
+                if (!string.IsNullOrEmpty(folder)) args.AddRange(new[] { "--add-dir", folder });
             var denied = new List<string>();
             if (_options.IdePort > 0)
             {
@@ -281,7 +285,12 @@ namespace DilanCodeVS.Core.Cli
                     if (_incoming.TryGetValue((string)message["request_id"], out var source)) source.Cancel();
                     return;
                 default:
-                    MessageReceived?.Invoke(message);
+                    // A listener that fails must not stop reading the CLI's messages.
+                    foreach (Action<JObject> handler in MessageReceived?.GetInvocationList() ?? new Delegate[0])
+                    {
+                        try { handler(message); }
+                        catch (Exception e) { System.Diagnostics.Trace.WriteLine("Dilan: a message listener failed: " + e); }
+                    }
                     return;
             }
         }

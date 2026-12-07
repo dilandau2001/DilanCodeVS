@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Threading;
 using System.Windows;
@@ -187,6 +187,28 @@ namespace DilanCodeVS
                     _details.Children.Add(forget);
                 }
 
+                // Paid models: off until the user turns them on (one switch for every provider).
+                if (ProviderCost.IsPaid(provider.Kind, provider.BaseUrl, "") || provider.Models.Any(m => ProviderCost.IsPaid(provider.Kind, provider.BaseUrl, m)))
+                {
+                    var free = provider.Models.Count(m => !ProviderCost.IsPaid(provider.Kind, provider.BaseUrl, m));
+                    var paid = new CheckBox
+                    {
+                        Content = "Allow paid models (billed per use to your key; for every provider)",
+                        IsChecked = _configuration.AllowPaid,
+                        Margin = new Thickness(0, 4, 0, 4),
+                    };
+                    paid.Checked += (s, e) => { _configuration.AllowPaid = true; ShowDetails(); };
+                    paid.Unchecked += (s, e) => { _configuration.AllowPaid = false; ShowDetails(); };
+                    _details.Children.Add(paid);
+                    Tip(paid, "Allow paid models",
+                        "Off: Dilan only offers and uses free models: your Claude account, models on this computer, your company server, :free models of OpenRouter and Gemma in the Gemini API. " +
+                        "Paid ones do not appear in the chat and no request is sent to them. On: every model of this provider can be used, and each request is billed to your key.");
+                    if (!_configuration.AllowPaid)
+                        Paragraph(free == 0
+                            ? "Paid models are off: none of the models of this provider is free, so the chat does not offer it."
+                            : $"Paid models are off: the chat only offers the {free} free model{(free == 1 ? "" : "s")} of this provider.");
+                }
+
                 // Models
                 _details.Children.Add(new TextBlock { Text = "Models", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 4) });
                 var models = new ListBox { Height = 120, Width = 360, HorizontalAlignment = HorizontalAlignment.Left };
@@ -214,7 +236,7 @@ namespace DilanCodeVS
                     ShowDetails();
                 });
                 var fetch = Button("Get models from the server", null);
-                fetch.Click += async (s, e) =>
+                fetch.Click += (s, e) => _package.JoinableTaskFactory.RunAsync(async () =>
                 {
                     fetch.IsEnabled = false;
                     status.Text = "Asking the server…";
@@ -225,6 +247,12 @@ namespace DilanCodeVS
                         {
                             var list = await ProviderModels.ListAsync(settings, timeout.Token);
                             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                            // Ids saved by earlier versions, which asked OpenRouter in Anthropic's format: "anthropic/<id>[1m]".
+                            foreach (var old in provider.Models.Where(m => ProviderModels.IsAnthropicFormatOf(m, list)).ToList())
+                            {
+                                provider.Models.Remove(old);
+                                if (provider.Model == old) provider.Model = ProviderModels.WithoutAnthropicFormat(old);
+                            }
                             foreach (var id in list) if (!provider.Models.Contains(id)) provider.Models.Add(id);
                             if (provider.Model.Length == 0 && provider.Models.Count > 0) provider.Model = provider.Models[0];
                             ShowDetails();
@@ -237,7 +265,7 @@ namespace DilanCodeVS
                         status.Text = "Could not list the models: " + ex.Message;
                         fetch.IsEnabled = true;
                     }
-                };
+                }).FileAndForget("dilan/listModels");
                 newModel.KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter) { addModel.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); e.Handled = true; } };
                 modelRow.Children.Add(newModel);
                 modelRow.Children.Add(addModel);
@@ -291,7 +319,9 @@ namespace DilanCodeVS
             _details.Children.Add(steps);
             Paragraph("The model of each conversation is chosen in the chat (Default, Opus, Sonnet, Haiku). The initial model, the path of claude.exe and another account folder are in the Claude block.");
 
-            async void Refresh()
+            void Refresh() => _package.JoinableTaskFactory.RunAsync(RefreshAsync).FileAndForget("dilan/claudeAccount");
+
+            async System.Threading.Tasks.Task RefreshAsync()
             {
                 status.Text = "Checking the account…";
                 buttons.Children.Clear();
@@ -324,13 +354,13 @@ namespace DilanCodeVS
                     status.Text = account.Summary;
                     AddButton(buttons, "Use another account…", SignIn,
                         "Use another account", "Signs in again with a different Claude account. The new login replaces the current one for Claude Code everywhere on this computer.");
-                    AddButton(buttons, "Sign out", async () =>
+                    AddButton(buttons, "Sign out", () => _package.JoinableTaskFactory.RunAsync(async () =>
                     {
                         if (MessageBox.Show(Window.GetWindow(this), "Sign out of Claude Code on this computer? Claude Code in the terminal and in other editors will also be signed out.",
                                 DilanCodeVS.Core.Product.Name, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
                         await _package.SignOutOfClaudeAsync();
                         Refresh();
-                    }, "Sign out", "Runs 'claude auth logout'. Claude Code is signed out on this computer, not only in Visual Studio.");
+                    }).FileAndForget("dilan/signOut"), "Sign out", "Runs 'claude auth logout'. Claude Code is signed out on this computer, not only in Visual Studio.");
                 }
                 AddButton(buttons, "Check again", Refresh, "Check again", "Asks Claude Code again whether it is signed in, for example after signing in.");
             }
@@ -445,6 +475,7 @@ namespace DilanCodeVS
             mode.SelectedIndex = proxy.Mode == ProxyMode.Manual ? 1 : proxy.Mode == ProxyMode.None ? 2 : 0;
             mode.SelectionChanged += (s, e) =>
             {
+                ThreadHelper.ThrowIfNotOnUIThread();
                 proxy.Mode = mode.SelectedIndex == 1 ? ProxyMode.Manual : mode.SelectedIndex == 2 ? ProxyMode.None : ProxyMode.System;
                 ShowDetails();
             };
@@ -518,8 +549,8 @@ namespace DilanCodeVS
             Tip(testOne, "Test these settings", "Connects to the address with the settings above (not saved yet) and says whether the proxy asked for credentials, rejected them, or the certificate failed.");
             Tip(testAll, "Try every combination", "Tries direct, the Windows proxy without credentials and with the Windows user, and, if filled in, the manual address and the user and password. Then you can use the one that works.");
 
-            testOne.Click += async (s, e) => await RunProxyTestsAsync(target.Text, new[] { EditedProxy() }, results, testOne, testAll);
-            testAll.Click += async (s, e) => await RunProxyTestsAsync(target.Text, EditedProxy().Candidates().ToList(), results, testOne, testAll);
+            testOne.Click += (s, e) => _package.JoinableTaskFactory.RunAsync(() => RunProxyTestsAsync(target.Text, new[] { EditedProxy() }, results, testOne, testAll)).FileAndForget("dilan/proxyTest");
+            testAll.Click += (s, e) => _package.JoinableTaskFactory.RunAsync(() => RunProxyTestsAsync(target.Text, EditedProxy().Candidates().ToList(), results, testOne, testAll)).FileAndForget("dilan/proxyTest");
         }
 
         private static void ShowWindowsProxy(TextBlock info, string address)

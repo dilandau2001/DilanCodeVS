@@ -1,4 +1,5 @@
-using System.Linq;
+﻿using System.Linq;
+using DilanCodeVS.Core.Providers;
 using Microsoft.VisualStudio.Shell;
 
 namespace DilanCodeVS
@@ -20,9 +21,13 @@ namespace DilanCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var configuration = _package.ProviderConfiguration;
-            activeId = configuration.Active.Id;
+            var active = configuration.Active.Id;
+            activeId = active;
+            // Paid models only when the user turned them on; a paid API with no free model is not offered.
             return configuration.Providers
-                .Select(p => (object)new { id = p.Id, name = p.Name, kind = p.Kind.ToString(), models = p.Models, model = p.Model })
+                .Select(p => new { p, models = p.Models.Where(m => !ProviderCost.Blocked(p.Kind, p.BaseUrl, m)).ToList() })
+                .Where(x => x.p.IsClaude || x.p.Id == active || x.models.Count > 0 || !ProviderCost.Blocked(x.p.Kind, x.p.BaseUrl, x.p.Model))
+                .Select(x => (object)new { id = x.p.Id, name = x.p.Name, kind = x.p.Kind.ToString(), models = x.models, model = x.p.Model })
                 .ToArray();
         }
     }

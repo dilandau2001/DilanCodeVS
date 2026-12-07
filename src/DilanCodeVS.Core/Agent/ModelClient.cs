@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -29,10 +29,44 @@ namespace DilanCodeVS.Core.Agent
         }
 
         /// <summary>
+        /// The context the local server loaded the model with (LM Studio: loaded_context_length in /api/v0/models), or 0
+        /// when it is not a server on this machine or it does not say. Asked only of localhost: never of a paid provider.
+        /// </summary>
+        public async Task<int> LoadedContextAsync(string model, CancellationToken ct)
+        {
+            if (_settings.Kind != ProviderKind.OpenAICompatible || string.IsNullOrEmpty(model)) return 0;
+            if (!Uri.TryCreate(_settings.BaseUrl, UriKind.Absolute, out var url)) return 0;
+            if (!url.IsLoopback && !string.Equals(url.Host, "localhost", StringComparison.OrdinalIgnoreCase)) return 0;
+            try
+            {
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    timeout.CancelAfter(TimeSpan.FromSeconds(3));
+                    var root = url.GetLeftPart(UriPartial.Authority);
+                    using (var response = await _client.GetAsync(root + "/api/v0/models", timeout.Token).ConfigureAwait(false))
+                    {
+                        if (!response.IsSuccessStatusCode) return 0;
+                        var models = JObject.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false))["data"] as JArray;
+                        var loaded = models?.OfType<JObject>().FirstOrDefault(m => string.Equals((string)m["id"], model, StringComparison.OrdinalIgnoreCase));
+                        return (int?)loaded?["loaded_context_length"] ?? 0;
+                    }
+                }
+            }
+            catch (Exception e) when (e is HttpRequestException || e is OperationCanceledException || e is JsonException || e is FormatException || e is InvalidCastException)
+            {
+                return 0;
+            }
+        }
+
+        /// <summary>
         /// Sends one request with streaming. Every Anthropic event goes to <paramref name="onEvent"/>; the result
         /// is the complete assistant message (content, stop_reason, usage).
         /// </summary>
-        public async Task<JObject> StreamAsync(JObject request, Action<JObject> onEvent, CancellationToken ct)
+        public Task<JObject> StreamAsync(JObject request, Action<JObject> onEvent, CancellationToken ct) => StreamAsync(request, onEvent, null, ct);
+
+        /// <param name="stop">Checked after each event: true stops reading (closing the connection stops the generation) and the
+        /// message is returned as it is, with stop_reason "loop".</param>
+        public async Task<JObject> StreamAsync(JObject request, Action<JObject> onEvent, Func<bool> stop, CancellationToken ct)
         {
             request = (JObject)request.DeepClone();
             request["stream"] = true;
@@ -40,20 +74,29 @@ namespace DilanCodeVS.Core.Agent
             if (_settings.MaxOutputTokens > 0 && ((int?)request["max_tokens"] ?? int.MaxValue) > _settings.MaxOutputTokens)
                 request["max_tokens"] = _settings.MaxOutputTokens;
             var model = (string)request["model"];
+            ProviderCost.Check(_settings.Kind, _settings.BaseUrl, model);
             var builder = new MessageBuilder(model);
 
-            using (var http = Build(request))
-            using (var response = await _client.SendAsync(http, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+            var dump = Dump(request);
+            var response = await SendWithRetriesAsync(request, ct).ConfigureAwait(false);
+            Stream body = null;
+            StreamReader reader = null;
+            // On .NET Framework closing a response that is still arriving first reads it to the end: Stop would wait
+            // until the model finished. When the turn is stopped the read is abandoned at once and the connection is
+            // closed in the background.
+            void Close()
             {
-                if (!response.IsSuccessStatusCode)
-                {
-                    var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    throw new ModelException((int)response.StatusCode, ErrorMessage(text) ?? response.ReasonPhrase);
-                }
+                try { reader?.Dispose(); body?.Dispose(); response.Dispose(); }
+                catch (Exception) { }
+            }
+            var closed = 0;
+            void CloseInBackground() { if (Interlocked.Exchange(ref closed, 1) == 0) Task.Run(Close); }
+            try
+            {
                 var openai = _settings.Kind == ProviderKind.OpenAICompatible ? new OpenAIStreamTranslator(model) : null;
-                using (var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                using (ct.Register(() => body.Dispose()))
-                using (var reader = new StreamReader(body, Encoding.UTF8))
+                body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                reader = new StreamReader(body, Encoding.UTF8);
+                using (ct.Register(CloseInBackground))
                 {
                     string line;
                     while ((line = await ReadLineAsync(reader, ct).ConfigureAwait(false)) != null)
@@ -68,11 +111,55 @@ namespace DilanCodeVS.Core.Agent
                             throw new ModelException(500, ErrorMessage(data) ?? payload["error"].ToString());
                         var events = openai != null ? openai.Feed(payload).Select(e => e.data) : new[] { payload };
                         foreach (var item in events) Handle(item, builder, onEvent);
+                        if (stop != null && stop())
+                        {
+                            builder.Stopped("loop");
+                            // The model is still writing: the connection is closed without waiting for it.
+                            CloseInBackground();
+                            return Dumped(dump, builder.Build());
+                        }
                     }
                 }
                 if (openai != null) foreach (var item in openai.Finish()) Handle(item.data, builder, onEvent);
             }
-            return builder.Build();
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                CloseInBackground();
+                throw new OperationCanceledException(ct);
+            }
+            finally
+            {
+                CloseInBackground();
+            }
+            return Dumped(dump, builder.Build());
+        }
+
+        /// <summary>
+        /// For diagnosing models: with DILAN_DUMP set to a folder, each request and its answer are saved there
+        /// (without the API key, which travels in the headers).
+        /// </summary>
+        private string Dump(JObject request)
+        {
+            var folder = Environment.GetEnvironmentVariable("DILAN_DUMP");
+            if (string.IsNullOrEmpty(folder)) return null;
+            try
+            {
+                Directory.CreateDirectory(folder);
+                var name = Path.Combine(folder, DateTime.Now.ToString("HHmmss.fff") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6));
+                File.WriteAllText(name + ".request.json", request.ToString());
+                if (_settings.Kind == ProviderKind.OpenAICompatible)
+                    File.WriteAllText(name + ".openai.json", OpenAITranslator.ToOpenAI(request, false).ToString());
+                return name;
+            }
+            catch (Exception) { return null; }
+        }
+
+        private static JObject Dumped(string name, JObject message)
+        {
+            if (name != null)
+                try { File.WriteAllText(name + ".response.json", message.ToString()); }
+                catch (Exception) { }
+            return message;
         }
 
         private static void Handle(JObject item, MessageBuilder builder, Action<JObject> onEvent)
@@ -84,7 +171,8 @@ namespace DilanCodeVS.Core.Agent
         /// <summary>One request without streaming events, for summaries, suggestions and side questions.</summary>
         public async Task<string> CompleteAsync(string system, JArray messages, int maxTokens, CancellationToken ct, Action<string> partial = null)
         {
-            var request = new JObject { ["system"] = system ?? "", ["messages"] = messages, ["max_tokens"] = maxTokens };
+            // One answer to show at once (suggestion, inline chat, quick fix): a thinking model must not think first.
+            var request = new JObject { ["system"] = system ?? "", ["messages"] = messages, ["max_tokens"] = maxTokens, [NoThinking] = true };
             var text = new StringBuilder();
             var message = await StreamAsync(request, e =>
             {
@@ -97,13 +185,55 @@ namespace DilanCodeVS.Core.Agent
             return string.Concat(message["content"].Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
         }
 
+        /// <summary>Waits before each new attempt when the server is busy or limits the requests (429, 502, 503, 529).</summary>
+        public TimeSpan[] RetryDelays { get; set; } = { TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60) };
+
+        /// <summary>Told before each wait, for the interface ("busy, retrying in 15 s").</summary>
+        public Action<string> Retrying { get; set; }
+
+        /// <summary>
+        /// Sends the request; when the server answers that it is busy or limits the requests (free OpenRouter models,
+        /// a shared company server) it waits and tries again, as long as it says (Retry-After, at most a minute).
+        /// Nothing has been generated yet, so a new attempt costs nothing more.
+        /// </summary>
+        private async Task<HttpResponseMessage> SendWithRetriesAsync(JObject request, CancellationToken ct)
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                HttpResponseMessage response;
+                using (var http = Build(request))
+                    response = await _client.SendAsync(http, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode) return response;
+                var status = (int)response.StatusCode;
+                var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                var retryAfter = response.Headers.RetryAfter?.Delta;
+                response.Dispose();
+                var busy = status == 429 || status == 502 || status == 503 || status == 529;
+                if (!busy || attempt >= RetryDelays.Length) throw new ModelException(status, ErrorMessage(text) ?? response.ReasonPhrase);
+                var wait = retryAfter is TimeSpan after && after > TimeSpan.Zero ? (after > TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : after) : RetryDelays[attempt];
+                Retrying?.Invoke($"The model server is busy ({status}: {ErrorMessage(text) ?? response.ReasonPhrase}). Trying again in {wait.TotalSeconds:0} s ({attempt + 1}/{RetryDelays.Length}).");
+                await Task.Delay(wait, ct).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Marks a request whose answer must come without thinking first; it is not sent as such.</summary>
+        private const string NoThinking = "dilan_no_thinking";
+
+        /// <summary>LM Studio, Ollama… on this machine: they accept reasoning_effort "none" (remote APIs may reject an unknown value).</summary>
+        private bool IsLocalServer =>
+            Uri.TryCreate(_settings.BaseUrl ?? "", UriKind.Absolute, out var uri) && (uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
+
         private HttpRequestMessage Build(JObject request)
         {
             HttpRequestMessage http;
+            var noThinking = (bool?)request[NoThinking] == true;
+            if (noThinking) { request = (JObject)request.DeepClone(); request.Remove(NoThinking); }
             if (_settings.Kind == ProviderKind.OpenAICompatible)
             {
                 var baseUrl = ProviderSettings.OpenAIBase(_settings.BaseUrl);
                 var body = OpenAITranslator.ToOpenAI(request, baseUrl.IndexOf("openai.com", StringComparison.OrdinalIgnoreCase) >= 0);
+                // Gemma 4 thinks 80 s before a three-line suggestion; with this it answers in about 3 s.
+                if (noThinking && IsLocalServer) body["reasoning_effort"] = "none";
                 http = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/chat/completions")
                 {
                     Content = new StringContent(body.ToString(Formatting.None), Encoding.UTF8, "application/json"),
@@ -126,9 +256,22 @@ namespace DilanCodeVS.Core.Agent
             return http;
         }
 
+        /// <summary>The next line, or OperationCanceledException as soon as the turn is stopped (without waiting for the server).</summary>
         private static async Task<string> ReadLineAsync(StreamReader reader, CancellationToken ct)
         {
-            try { return await reader.ReadLineAsync().ConfigureAwait(false); }
+            ct.ThrowIfCancellationRequested();
+            var read = reader.ReadLineAsync();
+            if (!read.IsCompleted)
+            {
+                var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using (ct.Register(() => cancelled.TrySetResult(true)))
+                    if (await Task.WhenAny(read, cancelled.Task).ConfigureAwait(false) != read)
+                    {
+                        _ = read.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        throw new OperationCanceledException(ct);
+                    }
+            }
+            try { return await read.ConfigureAwait(false); }
             catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
         }
 
@@ -138,7 +281,15 @@ namespace DilanCodeVS.Core.Agent
             {
                 var json = JObject.Parse(text);
                 var error = json["error"];
-                return error?.Type == JTokenType.String ? (string)error : (string)error?["message"] ?? text;
+                if (error?.Type == JTokenType.String) return (string)error;
+                var message = (string)error?["message"] ?? text;
+                // OpenRouter: "Provider returned error" and, in metadata, which provider and what it said (the real reason).
+                var rawToken = error?["metadata"]?["raw"];
+                var raw = rawToken?.Type == JTokenType.String ? (string)rawToken : rawToken?.ToString(Formatting.None);
+                var provider = (string)error?["metadata"]?["provider_name"];
+                if (!string.IsNullOrWhiteSpace(raw))
+                    message += $" ({(provider != null ? provider + ": " : "")}{(raw.Length > 500 ? raw.Substring(0, 500) : raw)})";
+                return message;
             }
             catch (JsonException) { return string.IsNullOrWhiteSpace(text) ? null : text.Length > 600 ? text.Substring(0, 600) : text; }
         }
@@ -156,6 +307,17 @@ namespace DilanCodeVS.Core.Agent
             private string _id = "msg_" + Guid.NewGuid().ToString("N");
 
             public MessageBuilder(string model) => _model = model;
+
+            /// <summary>Cut before the end: tool calls not finished are dropped.</summary>
+            public void Stopped(string reason)
+            {
+                _stop = reason;
+                foreach (var index in _json.Keys.ToList())
+                {
+                    _json.Remove(index);
+                    _blocks.Remove(index);
+                }
+            }
 
             public void Add(JObject e)
             {

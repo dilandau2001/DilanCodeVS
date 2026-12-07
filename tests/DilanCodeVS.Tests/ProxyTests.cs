@@ -162,7 +162,7 @@ namespace DilanCodeVS.Tests
             proxy.Bypass = "*.corp.local";
 
             var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["HTTPS_PROXY"] = "http://old:1" };
-            ModelProvider.Apply(environment, false, new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "https://api.anthropic.com", Model = "m", UseProxy = true, Proxy = proxy });
+            ModelProvider.Apply(environment, false, new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "https://llm.corp.com", Model = "m", UseProxy = true, Proxy = proxy });
             Assert.Equal("http://CORP%5Cana:p%40ss%20word@proxy.corp:8080", environment["HTTPS_PROXY"]);
             Assert.Equal(environment["HTTPS_PROXY"], environment["HTTP_PROXY"]);
             Assert.Contains("*.corp.local", environment["NO_PROXY"]);

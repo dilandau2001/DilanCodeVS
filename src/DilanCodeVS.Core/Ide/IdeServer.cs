@@ -47,6 +47,11 @@ namespace DilanCodeVS.Core.Ide
         public int ClientCount => _clients.Count;
         public string LockFilePath => Path.Combine(_lockDirectory, Port + ".lock");
         public Action<string> Log { get; set; } = _ => { };
+        /// <summary>
+        /// Handles the "dilan/remote" method: remote control of the extension for development (send a prompt to the chat,
+        /// read its state). Null (the default) leaves the method unknown. Same authentication as the rest of the server.
+        /// </summary>
+        public Func<JObject, CancellationToken, Task<JObject>> RemoteHandler { get; set; }
 
         public async Task StartAsync()
         {
@@ -188,6 +193,10 @@ namespace DilanCodeVS.Core.Ide
                         break;
                     case "tools/call":
                         result = await CallToolAsync((string)parameters["name"], parameters["arguments"] as JObject ?? new JObject(), ct).ConfigureAwait(false);
+                        break;
+                    case "dilan/remote" when RemoteHandler != null:
+                        // Development remote control (not a tool: agents do not see it). Only when the IDE enables it.
+                        result = await RemoteHandler(parameters, ct).ConfigureAwait(false);
                         break;
                     default:
                         await ReplyErrorAsync(socket, id, -32601, "Method not found: " + method, ct).ConfigureAwait(false);

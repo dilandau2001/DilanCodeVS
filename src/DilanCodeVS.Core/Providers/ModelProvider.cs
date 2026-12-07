@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Linq;
@@ -156,6 +156,12 @@ namespace DilanCodeVS.Core.Providers
                 // A value is set even without a key: that way the CLI does not use the Claude account.
                 token = string.IsNullOrEmpty(provider.ApiKey) ? "no-key" : provider.ApiKey;
             }
+            if (provider.Kind == ProviderKind.AnthropicCompatible && ProviderCost.Blocked(provider.Kind, provider.BaseUrl, provider.Model))
+            {
+                // Paid model and paid models are off: the CLI (or the terminal) never reaches it. The chat explains why before sending.
+                url = "http://127.0.0.1:9";
+                token = "paid-models-are-off";
+            }
             environment["ANTHROPIC_BASE_URL"] = url;
             if (provider.UseProxy && provider.EffectiveProxy.Mode != ProxyMode.None && provider.Kind == ProviderKind.AnthropicCompatible)
             {
@@ -189,6 +195,9 @@ namespace DilanCodeVS.Core.Providers
             // No internet: no telemetry, error reports, updates or external checks.
             // (OfflineTests checks that with a local model the CLI attempts no outbound connection.)
             foreach (var name in OfflineVariables) environment[name] = "1";
+            // Claude Code hides MCP tools behind ToolSearch. Other models seldom look them up: a local model called
+            // listTests 80 times because it never loaded runTests. They get every tool directly.
+            environment["ENABLE_TOOL_SEARCH"] = "false";
         }
 
         private static readonly string[] ProxyVariables = { "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy" };

@@ -56,6 +56,7 @@ namespace DilanCodeVS
             _timeout = new DispatcherTimer { Interval = NoSpeechTimeout };
             _timeout.Tick += (s, e) =>
             {
+                ThreadHelper.ThrowIfNotOnUIThread();
                 if (!_segmenter.Speaking) Stop(NothingHeard());
             };
             _unload = new DispatcherTimer { Interval = UnloadAfter };

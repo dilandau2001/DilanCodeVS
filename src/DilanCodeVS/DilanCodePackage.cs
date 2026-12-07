@@ -56,6 +56,8 @@ namespace DilanCodeVS
             Host = await VsIdeHost.CreateAsync(this);
             Server = new IdeServer(Host) { Log = message => Debug.WriteLine("[Dilan] " + message) };
             Server.Tools.AddRange(await AgentTools.CreateAsync(this, Host));
+            // Development remote control: only when Visual Studio was started with DILAN_REMOTE=1.
+            if (RemoteControl.Enabled) Server.RemoteHandler = (request, ct) => RemoteControl.HandleAsync(this, request, ct);
             await Server.StartAsync();
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
 
@@ -63,20 +65,24 @@ namespace DilanCodeVS
             AddCommand(commands, 0x0100, async () => await ShowPanelAsync());
             AddCommand(commands, 0x0101, async () => await OpenTerminalAsync());
             AddCommand(commands, 0x0102, MentionSelectionAsync);
-            AddCommand(commands, 0x0103, () => AskAsync("Explain the selected code."));
-            AddCommand(commands, 0x0104, () => AskAsync("Review the selected code, fix any bugs you find and build to check."));
-            AddCommand(commands, 0x0105, () => AskAsync("Write unit tests for the selected code, following the conventions of the solution, and run them."));
+            AddCommand(commands, 0x0103, () => AskAboutSelectionAsync(DilanCodeVS.Core.Prompts.DilanAction.Explain));
+            AddCommand(commands, 0x0104, () => AskAboutSelectionAsync(DilanCodeVS.Core.Prompts.DilanAction.FindAndFixBugs));
+            AddCommand(commands, 0x0105, () => AskAboutSelectionAsync(DilanCodeVS.Core.Prompts.DilanAction.WriteTests));
             AddCommand(commands, 0x0106, () => AskAsync("Build the solution and fix all errors until it builds cleanly."));
             AddCommand(commands, 0x0107, SuggestAsync);
             AddCommand(commands, 0x0108, () => AskAsync("Use debugState to see where the debugger is paused, explain the exception or state, find the cause and propose a fix."));
-            AddCommand(commands, 0x0109, () => AskAsync("Look at the git changes (git status and git diff) and write a commit message. Do not commit."));
-            AddCommand(commands, 0x010A, () => AskAsync("Review the uncommitted changes (git diff) for bugs, risks and code that could be improved. Do not change anything."));
+            AddCommand(commands, 0x0109, () => AskAsync(DilanCodeVS.Core.Prompts.DilanAction.WriteCommitMessage.Prompt()));
+            AddCommand(commands, 0x010A, () => AskAsync(DilanCodeVS.Core.Prompts.DilanAction.ReviewChanges.Prompt()));
 
             AddCommand(commands, 0x0121, TalkAsync);
 
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
             AddExtraCommands(commands);
-            NativeMenus.Add((EnvDTE80.DTE2)await GetServiceAsync(typeof(EnvDTE.DTE)), CommandSet);
+            var dte = (EnvDTE80.DTE2)await GetServiceAsync(typeof(EnvDTE.DTE));
+            await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+            // The buttons in Test Explorer and Git Changes are extras: a failure there must not stop the extension from loading.
+            try { NativeMenus.Add(dte, CommandSet); }
+            catch (Exception ex) when (!(ex is OutOfMemoryException)) { ActivityLog.TryLogError("DilanCodeVS", "Test Explorer and Git menus: " + ex); }
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
             _exceptionHelp = new ExceptionHelp(this, (EnvDTE.DTE)await GetServiceAsync(typeof(EnvDTE.DTE)));
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
@@ -233,7 +239,9 @@ namespace DilanCodeVS
         {
             if (disposing)
             {
+#pragma warning disable VSTHRD108 // Only Dispose(true) runs on the UI thread; nothing may throw when it is not disposing.
                 ThreadHelper.ThrowIfNotOnUIThread();
+#pragma warning restore VSTHRD108
                 _selectionTimer?.Stop();
                 InlineSuggestion.Shutdown();
                 _voice?.Dispose();

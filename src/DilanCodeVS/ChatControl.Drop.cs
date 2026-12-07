@@ -58,7 +58,6 @@ namespace DilanCodeVS
                 var dte = (DTE2)Package.GetGlobalService(typeof(DTE));
                 foreach (SelectedItem item in dte.SelectedItems)
                 {
-                    ThreadHelper.ThrowIfNotOnUIThread();
                     var path = item.ProjectItem != null ? item.ProjectItem.FileNames[1] : item.Project?.FullName;
                     if (!string.IsNullOrEmpty(path)) paths.Add(path.TrimEnd('\\'));
                 }

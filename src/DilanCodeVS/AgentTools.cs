@@ -39,6 +39,8 @@ namespace DilanCodeVS
             await package.JoinableTaskFactory.SwitchToMainThreadAsync();
             var dte = (DTE2)await package.GetServiceAsync(typeof(DTE));
             var components = (IComponentModel)await package.GetServiceAsync(typeof(SComponentModel));
+            Microsoft.Assumes.Present(dte);
+            Microsoft.Assumes.Present(components);
             var tools = new AgentTools(host, dte, components.GetService<VisualStudioWorkspace>());
             Instance = tools;
             return tools.Describe();
@@ -68,7 +70,7 @@ namespace DilanCodeVS
             new IdeTool("debugControl", "Control the debugger. action: continue, stepOver, stepInto, stepOut, pause, detach or stop.", false,
                 (a, ct) => DebugControlAsync((string)a["action"], (int?)a["waitSeconds"] ?? 30, ct), "action:string!", "waitSeconds:integer"),
             new IdeTool("debugState",
-                "Get debugger mode and, when paused, the exception, call stack and local variables. frameIndex selects another stack frame (0 = top).",
+                "Get debugger mode and, when paused, the exception, call stack and local variables. frameIndex selects another stack frame (its index in callStack; 0 = top).",
                 true, async (a, ct) =>
                 {
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
@@ -181,6 +183,18 @@ namespace DilanCodeVS
                 ["errors"] = new JArray(errors),
             };
             if (failed != 0) result["outputTail"] = string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 40)));
+            if (!string.IsNullOrEmpty(projectName))
+            {
+                // A small model takes "succeeded" for the whole solution and never sees the errors of the other projects (the tests).
+                var others = Projects().Select(p =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    return p.Name;
+                }).Where(n => !string.Equals(n, projectName, StringComparison.OrdinalIgnoreCase)).Distinct().ToList();
+                if (others.Count > 0)
+                    result["note"] = $"Only {projectName} (and the projects it uses) was built. Not checked: {string.Join(", ", others)}. " +
+                                     "To know whether the whole solution builds, call buildSolution without projectName.";
+            }
             return result;
         }
 
@@ -341,30 +355,29 @@ namespace DilanCodeVS
             var exception = debugger.GetExpression("$exception", false, 2000);
             if (exception.IsValidValue) state["exception"] = exception.Type + ": " + Truncate(exception.Value);
 
+            ThreadHelper.ThrowIfNotOnUIThread();
             var stack = new JArray();
             if (debugger.CurrentThread != null)
             {
                 foreach (EnvDTE.StackFrame frame in debugger.CurrentThread.StackFrames)
                 {
-                    ThreadHelper.ThrowIfNotOnUIThread();
-                    var item = new JObject { ["function"] = frame.FunctionName };
+                    var item = new JObject { ["index"] = stack.Count, ["function"] = frame.FunctionName };
                     if (frame is StackFrame2 detail && !string.IsNullOrEmpty(detail.FileName))
                     {
                         item["file"] = detail.FileName;
                         item["line"] = (int)detail.LineNumber;
                     }
                     stack.Add(item);
-                    if (stack.Count >= 20) break;
+                    if (stack.Count >= 40) break;
                 }
             }
-            state["callStack"] = stack;
+            state["callStack"] = Core.Agent.DebuggerText.CollapseRuns(stack);
 
             var locals = new JArray();
             if (debugger.CurrentStackFrame != null)
             {
                 foreach (Expression local in debugger.CurrentStackFrame.Locals)
                 {
-                    ThreadHelper.ThrowIfNotOnUIThread();
                     locals.Add(new JObject { ["name"] = local.Name, ["type"] = local.Type, ["value"] = Truncate(local.Value) });
                     if (locals.Count >= 50) break;
                 }

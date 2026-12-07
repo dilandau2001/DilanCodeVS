@@ -24,7 +24,8 @@ namespace DilanCodeVS.Core.Agent
             "in their solution by calling tools.\n" +
             "- Look at the code with Read, Grep and Glob before answering questions about it. Never invent file contents or tool results.\n" +
             "- Read a file before changing it. Change files with Edit (old_string must match the file exactly, including indentation) " +
-            "or Write for new files. Keep changes focused on the request.\n" +
+            "or Write for new files. Keep changes focused on the request. Before each edit, say in one or two sentences what causes the problem " +
+            "and why that change fixes it: the user sees it next to the change, to decide whether to keep or undo it.\n" +
             "- Run commands with PowerShell (Windows PowerShell 5.1: join commands with ';', not '&&').\n" +
             "- After changing code, build (mcp__visualstudio__buildSolution when available) and fix the errors before saying you are done.\n" +
             "- For multi-step work keep a to-do list with TodoWrite.\n" +

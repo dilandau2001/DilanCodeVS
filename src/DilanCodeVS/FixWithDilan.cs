@@ -57,7 +57,7 @@ namespace DilanCodeVS
                 var number = line.LineNumber;
                 var path = _view.TextDataModel.DocumentBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument document)
                     ? document.FilePath : "the active file";
-                var explain = $"Explain the error or warning at line {number + 1} of {path} and how to fix it, without changing anything:\n{line.GetText().Trim()}";
+                var lineText = line.GetText();
                 yield return new SuggestedActionSet(PredefinedSuggestedActionCategoryNames.Any, new ISuggestedAction[]
                 {
                     new ClaudeAction("Fix with Dilan", () =>
@@ -67,8 +67,13 @@ namespace DilanCodeVS
                     }),
                     new ClaudeAction("Explain with Dilan", () =>
                     {
+                        // The same request as the editor tooltip, with the message of the problem.
                         var package = DilanCodePackage.Instance;
-                        package?.Run(() => package.AskAsync(explain));
+                        package?.Run(async () =>
+                        {
+                            var problems = await QuickFix.ProblemsAsync(package, path, number);
+                            await package.AskAsync(DilanCodeVS.Core.Prompts.DilanAction.ExplainProblem(path, number + 1, lineText, string.Join("; ", problems)));
+                        });
                     }),
                 }, null, SuggestedActionSetPriority.High);
             }

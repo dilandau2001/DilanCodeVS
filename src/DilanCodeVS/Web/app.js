@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 (function () {
   const host = window.chrome && window.chrome.webview;
   const send = (type, data) => host ? host.postMessage(Object.assign({ type }, data)) : window.claudeSent?.push(Object.assign({ type }, data));
@@ -50,6 +50,8 @@
     }).join('');
   }
   function markdown(source) {
+    // Small models copy the <ide_state> block into their answer: it is for the model, not for the user (also while it streams).
+    source = source.replace(/(```[a-z]*\s*)?<ide_state[^>]*>[\s\S]*?<\/ide_state>(\s*```)?/g, '').replace(/(^|\n)[ \t]*<ide_state\b[\s\S]*$/, '$1');
     const lines = source.replace(/\r/g, '').split('\n');
     let html = '', i = 0;
     const isBlock = l => /^(```|#{1,6}\s|\s*([-*]|\d+\.)\s|\|)/.test(l);
@@ -301,6 +303,8 @@
     } else if (message.type === 'result') {
       if (message.is_error && message.result) append(tab, el('div', 'msg error', message.result));
       else if (message.result && !log.lastElementChild?.textContent) assistantText(tab, message.result);
+      // Why Dilan stopped the model (repeating itself, too many steps): always visible.
+      if (message.dilan_note) note(tab, message.dilan_note);
       const windows = Object.values(message.modelUsage || {}).map(m => m.contextWindow).filter(Boolean);
       if (windows.length) tab.window = Math.max(...windows);
       turnSummary(tab, message);
@@ -317,6 +321,7 @@
         tab.mode = message.permissionMode;
         if (tab === current) $('mode').value = tab.mode;
       }
+      if (message.subtype === 'api_retry') note(tab, message.message || `The model server is busy (${message.error_status || ''}). Trying again (${message.attempt}/${message.max_retries})…`);
       if (message.subtype === 'compact_boundary') { note(tab, 'Conversation compacted.'); tab.used = 0; showMeter(); }
       if (message.subtype === 'local_command_output' && message.content) assistantText(tab, message.content);
     }
@@ -1091,6 +1096,10 @@
       showSuggestions(m.items.map(i => ({ label: i.label, detail: i.detail, insert: i.insert, pattern: /(^|\s)#[\w.]*$/ })));
     },
     prompt: m => run(m.text),
+    remote: m => {
+      if (m.newTab || current.busy) newTab();
+      ask(current, m.text, [], true);
+    },
     voiceSettings: m => showVoiceSettings(m),
     voiceProgress: m => {
       if (!voice) return;

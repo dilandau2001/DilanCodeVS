@@ -36,6 +36,33 @@ namespace DilanCodeVS.Core.Agent
     {
         public string WorkingDirectory { get; set; }
         public List<string> AdditionalDirectories { get; set; } = new List<string>();
+        /// <summary>The files of the solution as Solution Explorer knows them (null: no solution); read again when the solution changes.</summary>
+        public Func<SolutionIndex> Solution { get; set; }
+
+        /// <summary>
+        /// Where to look for files: the working directory, the folders added to the session and the folders of the
+        /// solution's files outside it (the sources of a solution generated in a build folder), without nesting.
+        /// </summary>
+        public List<string> SearchRoots()
+        {
+            SolutionIndex index = null;
+            try { index = Solution?.Invoke(); }
+            catch (Exception) { /* without the index, the folders alone */ }
+            var all = new[] { WorkingDirectory }.Concat(AdditionalDirectories ?? new List<string>()).Concat(index?.Roots ?? new string[0])
+                .Where(f => !string.IsNullOrEmpty(f) && System.IO.Directory.Exists(f)).Select(f => f.TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var kept = new List<string>();
+            foreach (var folder in all.OrderBy(f => f.Length))
+                if (!kept.Any(k => (folder + "\\").StartsWith(k + "\\", StringComparison.OrdinalIgnoreCase))) kept.Add(folder);
+            // The working directory first: relative paths and results read from there.
+            return kept.OrderBy(f => string.Equals(f, WorkingDirectory?.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
+        }
+
+        public SolutionIndex SolutionOrNull()
+        {
+            try { return Solution?.Invoke(); }
+            catch (Exception) { return null; }
+        }
+
         public bool ProtectSecrets { get; set; } = true;
         /// <summary>Called before a file changes (review marks, checkpoints, source control checkout).</summary>
         public Func<string, Task> BeforeWrite { get; set; }

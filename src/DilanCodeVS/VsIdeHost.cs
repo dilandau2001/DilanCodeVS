@@ -11,6 +11,7 @@ using Microsoft.VisualStudio.ComponentModelHost;
 using Microsoft.VisualStudio.Editor;
 using Microsoft.VisualStudio.LanguageServices;
 using Microsoft.VisualStudio.Threading;
+using Microsoft;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
@@ -38,11 +39,18 @@ namespace DilanCodeVS
         {
             await package.JoinableTaskFactory.SwitchToMainThreadAsync();
             var components = (IComponentModel)await package.GetServiceAsync(typeof(SComponentModel));
+            var dte = (DTE2)await package.GetServiceAsync(typeof(DTE));
+            var solution = (IVsSolution)await package.GetServiceAsync(typeof(SVsSolution));
+            var textManager = (IVsTextManager)await package.GetServiceAsync(typeof(SVsTextManager));
+            Assumes.Present(components);
+            Assumes.Present(dte);
+            Assumes.Present(solution);
+            Assumes.Present(textManager);
             return new VsIdeHost
             {
-                _dte = (DTE2)await package.GetServiceAsync(typeof(DTE)),
-                _solution = (IVsSolution)await package.GetServiceAsync(typeof(SVsSolution)),
-                _textManager = (IVsTextManager)await package.GetServiceAsync(typeof(SVsTextManager)),
+                _dte = dte,
+                _solution = solution,
+                _textManager = textManager,
                 _adapters = components.GetService<IVsEditorAdaptersFactoryService>(),
                 _workspace = components.GetService<VisualStudioWorkspace>(),
                 _diffs = await DiffManager.CreateAsync(package),

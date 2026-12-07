@@ -79,10 +79,7 @@ namespace DilanCodeVS
             details.AppendLine("Stack:");
             if (_dte.Debugger.CurrentThread != null)
                 foreach (EnvDTE.StackFrame item in _dte.Debugger.CurrentThread.StackFrames.Cast<EnvDTE.StackFrame>().Take(10))
-                {
-                    ThreadHelper.ThrowIfNotOnUIThread();
                     details.AppendLine("  " + item.FunctionName);
-                }
             _details = details.ToString();
 
             var model = new InfoBarModel(

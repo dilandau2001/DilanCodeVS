@@ -4,10 +4,15 @@ using System.ComponentModel.Design;
 using System.IO;
 using System.Linq;
 using DilanCodeVS.Core.Cli;
+using DilanCodeVS.Core.Prompts;
 using EnvDTE;
 using EnvDTE80;
+using Microsoft;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Threading;
 using Task = System.Threading.Tasks.Task;
+
+using Act = DilanCodeVS.Core.Prompts.DilanAction;
 
 namespace DilanCodeVS
 {
@@ -34,11 +39,11 @@ namespace DilanCodeVS
                 AboutWindow.Show(this);
             });
             AddCommand(commands, 0x010B, () => InlineChat.RunAsync(this));
-            AddCommand(commands, 0x010C, () => AskAsync("Add documentation comments to the selected code, following the style of the file."));
-            AddCommand(commands, 0x010D, () => AskAsync("Simplify the selected code without changing its behaviour, and build to check."));
-            AddCommand(commands, 0x010E, () => AskAsync("Review the selected code for bugs and risks. Do not change anything."));
-            AddCommand(commands, 0x010F, () => AskAsync("Suggest better names for the identifiers in the selected code. Do not change anything yet."));
-            AddCommand(commands, 0x0110, () => AskAsync("I pasted the selected code. Adapt it to the conventions, types and names of this project, and build."));
+            AddCommand(commands, 0x010C, () => AskAboutSelectionAsync(Act.Document));
+            AddCommand(commands, 0x010D, () => AskAboutSelectionAsync(Act.Simplify));
+            AddCommand(commands, 0x010E, () => AskAboutSelectionAsync(Act.FindBugs));
+            AddCommand(commands, 0x010F, () => AskAboutSelectionAsync(Act.BetterNames));
+            AddCommand(commands, 0x0110, () => AskAboutSelectionAsync(Act.AdaptPasted));
             AddCommand(commands, 0x0111, async () =>
             {
                 await JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -48,20 +53,83 @@ namespace DilanCodeVS
                                "Ask me for the condition if the code does not make it obvious.");
             });
             AddCommand(commands, 0x0112, () => AboutSelectedItemsAsync(null));
-            AddCommand(commands, 0x0113, () => AboutSelectedItemsAsync("Explain what these files do: "));
-            AddCommand(commands, 0x0114, () => AboutSelectedItemsAsync("Review these files for bugs and risks without changing anything: "));
-            AddCommand(commands, 0x0115, () => AboutSelectedItemsAsync("Write unit tests for these files and run them with runTests: "));
+            AddCommand(commands, 0x0113, () => AboutSelectedItemsAsync(Act.Explain));
+            AddCommand(commands, 0x0114, () => AboutSelectedItemsAsync(Act.FindBugs));
+            AddCommand(commands, 0x0115, () => AboutSelectedItemsAsync(Act.WriteTests));
             AddCommand(commands, 0x0116, () => AskAsync("Read the Debug and Build panes of the Output window with readOutput and explain the relevant errors or warnings."));
             AddCommand(commands, 0x011B, () => NextEdit.SuggestAsync(this));
-            AddCommand(commands, 0x011C, () => AskAsync("Run the tests with runTests and explain why the failing ones fail. Do not change anything."));
-            AddCommand(commands, 0x011D, () => AskAsync("Run the tests with runTests and fix the failing ones until they all pass."));
-            AddCommand(commands, 0x011E, () => AskAsync("Review the uncommitted changes (git diff). Report each problem with reportFindings and summarize at the end. Do not change anything."));
-            AddCommand(commands, 0x011F, () => AskAsync("Find the merge conflicts (git status), resolve them keeping the intent of both sides, and build. Do not commit."));
-            AddCommand(commands, 0x0120, () => AskAsync("Analyze git status and git diff, write a commit message and copy it to the clipboard with setClipboard. Do not commit."));
+            AddTestCommand(commands, 0x011C, TestAction.Explain);
+            AddTestCommand(commands, 0x0127, TestAction.Debug);
+            AddTestCommand(commands, 0x0128, TestAction.Profile);
+            AddTestCommand(commands, 0x011D, TestAction.Fix);
+            AddCommand(commands, 0x011E, () => AskAsync(Act.ReviewChanges.Prompt()));
+            AddCommand(commands, 0x011F, () => AskAsync(Act.ResolveConflicts.Prompt()));
+            AddCommand(commands, 0x0120, () => AskAsync(Act.WriteCommitMessage.Prompt()));
             AddCommand(commands, 0x0118, () => QuickFix.FixSelectedErrorAsync(this));
-            AddCommand(commands, 0x0119, () => AskAsync("Review the uncommitted changes (git diff). Report each problem with reportFindings (file, line, severity and explanation) and summarize at the end. Do not change anything."));
-            AddCommand(commands, 0x011A, () => AskAsync("Analyze git status and git diff, write a commit message and copy it to the clipboard with setClipboard. Do not commit."));
-            AddCommand(commands, 0x0117, () => AskAsync("Run the tests with runTests and fix the failing ones until they all pass."));
+            AddCommand(commands, 0x0117, () => TestExplorerActionAsync(TestAction.Fix));
+        }
+
+        /// <summary>
+        /// An action of the Test Explorer context menu. It is enabled when it applies to the selection: Explain and Fix
+        /// to failed tests, Debug and Profile to any test (with nothing selected, Explain and Fix take the failing ones).
+        /// </summary>
+        private void AddTestCommand(OleMenuCommandService commands, int id, TestAction action)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var command = new OleMenuCommand((s, e) => Run(() => TestExplorerActionAsync(action)), new CommandID(CommandSet, id));
+            command.BeforeQueryStatus += (s, e) =>
+            {
+                ThreadHelper.ThrowIfNotOnUIThread();
+                var nodes = TestExplorerSelection.Read();
+                // Unknown selection (Test Explorer closed or changed): enabled, the action says what it found.
+                command.Enabled = nodes == null || TestRequests.Applies(action, nodes.Count > 0, nodes.Any(n => n.Failed));
+            };
+            commands.AddCommand(command);
+        }
+
+        /// <summary>
+        /// Asks the agent about the selected tests, or the failing ones when nothing is selected, naming them with their
+        /// last result so it runs only those (never the whole suite).
+        /// </summary>
+        private async Task TestExplorerActionAsync(TestAction action)
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            var nodes = TestExplorerSelection.Read() ?? new List<SelectedTestNode>();
+            var explorer = TestExplorerBridge.TryCreate();
+            await System.Threading.Tasks.TaskScheduler.Default;
+            var known = new List<KnownTest>();
+            if (explorer != null)
+                foreach (var test in await explorer.TestsAsync())
+                {
+                    var failed = test.State == "Failed";
+                    known.Add(new KnownTest
+                    {
+                        Name = test.FullyQualifiedName,
+                        Project = Path.GetFileNameWithoutExtension(test.Source),
+                        Failed = failed,
+                        Message = failed ? test.LastResult().Message : null,
+                    });
+                }
+
+            // For diagnosing: with DILAN_DUMP set to a folder, what was selected and what Test Explorer knew.
+            var dump = Environment.GetEnvironmentVariable("DILAN_DUMP");
+            if (!string.IsNullOrEmpty(dump) && Directory.Exists(dump))
+                File.WriteAllText(Path.Combine(dump, $"{DateTime.Now:HHmmss}.test-selection.json"),
+                    Newtonsoft.Json.JsonConvert.SerializeObject(new { action = action.ToString(), nodes, known }, Newtonsoft.Json.Formatting.Indented));
+
+            var subject = TestRequests.Subject(action, TestRequests.Expand(nodes, known));
+            var prompt = TestRequests.Prompt(action, subject);
+            if (prompt == null && explorer == null && (action == TestAction.Explain || action == TestAction.Fix))
+                prompt = (action == TestAction.Explain ? Act.ExplainFailures : Act.FixFailingTests).Prompt();
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (prompt == null)
+            {
+                Host.Status(action == TestAction.Explain || action == TestAction.Fix
+                    ? "Dilan: no failed test in Test Explorer. Run the tests first, or select the ones to look at."
+                    : "Dilan: select one or more tests in Test Explorer.");
+                return;
+            }
+            await AskAsync(prompt);
         }
 
         /// <summary>Jumps between the agent's changes pending review.</summary>
@@ -93,11 +161,30 @@ namespace DilanCodeVS
             Microsoft.VisualStudio.ErrorHandler.ThrowOnFailure(((Microsoft.VisualStudio.Shell.Interop.IVsWindowFrame)window.Frame).Show());
         }
 
-        /// <summary>With a null prompt it only mentions the items in the text box.</summary>
-        private async Task AboutSelectedItemsAsync(string prompt)
+        /// <summary>An action about the selection of the editor, described with its lines and file.</summary>
+        private async Task AskAboutSelectionAsync(Act action)
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            await AskAsync(action.Prompt(AboutSelection()));
+        }
+
+        /// <summary>"the selected code (lines 10-20 of C:\...\Checkout.cs)", or the line of the caret when nothing is selected.</summary>
+        internal string AboutSelection()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var selection = Host.ReadSelection();
+            if (selection == null) return "the selected code";
+            if (selection.IsEmpty) return $"the code at line {selection.StartLine + 1} of {selection.FilePath}";
+            var end = selection.EndCharacter == 0 && selection.EndLine > selection.StartLine ? selection.EndLine - 1 : selection.EndLine;
+            return $"the selected code (lines {selection.StartLine + 1}-{end + 1} of {selection.FilePath})";
+        }
+
+        /// <summary>With a null action it only mentions the items in the text box.</summary>
+        private async Task AboutSelectedItemsAsync(Act action)
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync();
             var dte = (DTE2)await GetServiceAsync(typeof(DTE));
+            Assumes.Present(dte);
             await JoinableTaskFactory.SwitchToMainThreadAsync();
             var paths = new List<string>();
             foreach (SelectedItem item in dte.SelectedItems)
@@ -107,9 +194,9 @@ namespace DilanCodeVS
             }
             if (paths.Count == 0) return;
 
-            if (prompt != null)
+            if (action != null)
             {
-                await AskAsync(prompt + string.Join(", ", paths));
+                await AskAsync(action.Prompt((paths.Count == 1 ? "this file: " : "these files: ") + string.Join(", ", paths)));
                 return;
             }
             var window = await ShowPanelAsync();

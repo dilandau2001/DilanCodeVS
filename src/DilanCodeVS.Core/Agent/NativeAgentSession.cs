@@ -27,6 +27,8 @@ namespace DilanCodeVS.Core.Agent
         public string AppendSystemPrompt { get; set; }
         public IReadOnlyList<AgentTool> Tools { get; set; }
         public bool ProtectSecrets { get; set; } = true;
+        /// <summary>The files of the solution as Solution Explorer knows them, for the file tools (null: only the folders).</summary>
+        public Func<SolutionIndex> Solution { get; set; }
         /// <summary>Folder with the user's CLAUDE.md, settings, skills, agents and commands, and where conversations are saved (projects\...).</summary>
         public string Home { get; set; }
         /// <summary>Folder whose plugins\installed_plugins.json lists the Claude Code plugins to load (usually ~/.claude). Null: none.</summary>
@@ -103,6 +105,7 @@ namespace DilanCodeVS.Core.Agent
             {
                 WorkingDirectory = options.WorkingDirectory,
                 ProtectSecrets = options.ProtectSecrets,
+                Solution = options.Solution,
                 BeforeWrite = BeforeWriteAsync,
                 TaskChanged = OnTaskChanged,
                 Summarize = (system, text, ct) => _client.CompleteAsync(system, new JArray(new JObject { ["role"] = "user", ["content"] = text }), 2048, ct),
@@ -121,7 +124,10 @@ namespace DilanCodeVS.Core.Agent
         public IReadOnlyList<JObject> Messages { get { lock (_gate) return _messages.ToList(); } }
         public AgentExtensions Extensions => _extensions;
 
-        private int ContextWindow => _options.ContextWindow > 0 ? _options.ContextWindow : 65536;
+        /// <summary>Context the local server loaded the model with (asked at the start of each turn: the user may reload it); 0 if unknown.</summary>
+        private int _loadedContext;
+
+        private int ContextWindow => _options.ContextWindow > 0 ? _options.ContextWindow : _loadedContext > 0 ? _loadedContext : 65536;
 
         /// <summary>The tools of the session: the given ones, WebFetch and the others, Skill, Task and those of the MCP servers.</summary>
         private IReadOnlyList<AgentTool> Tools
@@ -151,6 +157,8 @@ namespace DilanCodeVS.Core.Agent
         public void Start()
         {
             _client = new ModelClient(_options.Provider, _options.Handler);
+            // Like Claude Code: the chat says that the server is busy and when it tries again.
+            _client.Retrying = text => Emit(new JObject { ["type"] = "system", ["subtype"] = "api_retry", ["message"] = text, ["session_id"] = _sessionId });
             _sessionId = !string.IsNullOrEmpty(_options.ResumeSessionId) && !_options.ForkSession ? _options.ResumeSessionId : Guid.NewGuid().ToString();
             if (!string.IsNullOrEmpty(_options.ResumeSessionId)) LoadHistory(_options.ResumeSessionId);
             if (!_worktreePending) LoadExtensions(true);
@@ -243,6 +251,9 @@ namespace DilanCodeVS.Core.Agent
                 else LoadExtensions(false);
                 SendInit();
                 await _mcp.ReadyAsync().ConfigureAwait(false);
+                // A local model may be loaded with less context than 64k (LM Studio): summarize before it overflows.
+                var loaded = await _client.LoadedContextAsync(_model, ct).ConfigureAwait(false);
+                if (loaded > 0) _loadedContext = loaded;
 
                 var text = FirstText(content);
                 if (text != null && text.StartsWith("/", StringComparison.Ordinal))
@@ -279,8 +290,14 @@ namespace DilanCodeVS.Core.Agent
                     _checkpoints.Add((messageId, _currentCheckpoint));
                 }
                 AddMessage(new JObject { ["role"] = "user", ["content"] = content }, messageId);
+                LoadDomainsNamedIn(text);
 
                 var stopHookActive = false;
+                string stopNote = null;
+                var answered = false;
+                var repeats = new RepeatGuard();
+                var loops = 0;
+                var forceTool = false;
                 while (steps < MaxSteps)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -293,15 +310,37 @@ namespace DilanCodeVS.Core.Agent
                     var offered = OfferedTools(all);
                     // Every tool can run (a call to one not offered yet loads its domain); the model sees the offered ones.
                     var tools = offered.Concat(all.Where(t => offered.All(o => o.Name != t.Name))).ToList();
-                    var message = await _client.StreamAsync(Request(offered), e => Emit(new JObject
+                    var loop = new LoopDetector();
+                    var request = Request(offered);
+                    // After a loop the model said what to do but did not do it: this time it must call a tool.
+                    if (forceTool && request["tools"] is JArray offeredTools && offeredTools.Count > 0) request["tool_choice"] = new JObject { ["type"] = "any" };
+                    forceTool = false;
+                    var message = await _client.StreamAsync(request, e =>
                     {
-                        ["type"] = "stream_event",
-                        ["event"] = e,
-                        ["session_id"] = _sessionId,
-                        ["parent_tool_use_id"] = null,
-                        ["uuid"] = Guid.NewGuid().ToString(),
-                    }), ct).ConfigureAwait(false);
+                        Emit(new JObject
+                        {
+                            ["type"] = "stream_event",
+                            ["event"] = e,
+                            ["session_id"] = _sessionId,
+                            ["parent_tool_use_id"] = null,
+                            ["uuid"] = Guid.NewGuid().ToString(),
+                        });
+                        if ((string)e["type"] == "content_block_delta")
+                            loop.Add((string)e["delta"]?["text"] ?? (string)e["delta"]?["thinking"]);
+                    }, () => loop.Looping, ct).ConfigureAwait(false);
                     Count(usage, message);
+                    WrittenEdits(message, request["tool_choice"] != null);
+                    var circling = (string)message["stop_reason"] == "loop";
+                    if (circling)
+                    {
+                        // Only the start of the looping text stays in the conversation.
+                        foreach (var block in message["content"].OfType<JObject>())
+                        {
+                            if (block["text"] != null) block["text"] = LoopDetector.Shorten((string)block["text"]);
+                            if (block["thinking"] != null) block["thinking"] = LoopDetector.Shorten((string)block["thinking"]);
+                        }
+                        message["stop_reason"] = "end_turn";
+                    }
 
                     Emit(new JObject
                     {
@@ -315,7 +354,32 @@ namespace DilanCodeVS.Core.Agent
                     AddMessage(new JObject { ["role"] = "assistant", ["content"] = kept }, assistantId);
 
                     var said = string.Concat(kept.Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
-                    if (said.Trim().Length > 0) lastText = said;
+                    said = EchoedIdeState.Replace(said, "").Trim();
+                    if (said.Length > 0) lastText = said;
+                    answered = said.Length > 0;
+                    if (circling)
+                    {
+                        // Small models reconsider again and again and never act: stop it and ask for a decision, once.
+                        if (++loops >= 2)
+                        {
+                            stopNote = "Stopped: the model kept going round in circles (" + loop.Reason + ") without acting. " +
+                                       "Try a more concrete request, or a bigger model.";
+                            break;
+                        }
+                        AddMessage(new JObject
+                        {
+                            ["role"] = "user",
+                            ["content"] = new JArray(new JObject
+                            {
+                                ["type"] = "text",
+                                ["text"] = "[Dilan] Your answer was stopped because " + loop.Reason + ". Do not reconsider again: you already have " +
+                                           "the information you need. Decide now, say your decision and why in one or two sentences, and act on it " +
+                                           "(call the tool or make the edit), or answer the user.",
+                            }),
+                        }, Guid.NewGuid().ToString());
+                        forceTool = true;
+                        continue;
+                    }
                     var calls = kept.OfType<JObject>().Where(b => (string)b["type"] == "tool_use").ToList();
                     if (calls.Count == 0)
                     {
@@ -331,10 +395,19 @@ namespace DilanCodeVS.Core.Agent
                     }
 
                     var results = new JArray();
+                    string stuck = null;
                     foreach (var call in calls)
                     {
                         ct.ThrowIfCancellationRequested();
-                        results.Add(await RunToolAsync(call, tools, null, ct).ConfigureAwait(false));
+                        var repeated = repeats.Check(call, tools);
+                        if (repeated.StopWith != null) stuck = repeated.StopWith;
+                        var result = repeated.Reply ?? await RunToolAsync(call, tools, null, ct).ConfigureAwait(false);
+                        if (repeated.Reply == null) repeats.Record(call, tools, result);
+                        results.Add(result);
+                        // Progress (an edit, a command that ran): an earlier loop no longer counts towards stopping.
+                        if (repeated.Reply == null && (bool?)result["is_error"] != true &&
+                            tools.FirstOrDefault(t => t.Name == (string)call["name"])?.Kind is ToolKind kind && kind != ToolKind.Read)
+                            loops = 0;
                     }
                     var resultsId = Guid.NewGuid().ToString();
                     Emit(new JObject
@@ -346,13 +419,27 @@ namespace DilanCodeVS.Core.Agent
                         ["uuid"] = resultsId,
                     });
                     AddMessage(new JObject { ["role"] = "user", ["content"] = results }, resultsId);
+                    if (stuck != null)
+                    {
+                        stopNote = stuck;
+                        break;
+                    }
                 }
-                if (steps >= MaxSteps) lastText += $"\n\nStopped after {MaxSteps} steps.";
-                Result(lastText, false, started, steps, usage);
+                if (steps >= MaxSteps) stopNote = $"Stopped after {MaxSteps} steps.";
+                // Stopped by Dilan, or ended without a word: what it found so far, so the turn never ends in silence.
+                if (stopNote != null || !answered)
+                    lastText = await ClosingSummaryAsync(lastText, stopNote, ct).ConfigureAwait(false);
+                Result(lastText, false, started, steps, usage, null, stopNote);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                Result("", false, started, steps, usage, "interrupted");
             }
             catch (OperationCanceledException)
             {
-                Result("", false, started, steps, usage, "interrupted");
+                // Not the user's Stop: something timed out. The turn must not end without a word.
+                Result("The turn stopped because an operation timed out (the model server or a tool did not answer in time). " +
+                       "Send the request again, or a smaller one.", true, started, steps, usage);
             }
             catch (StopTurnException ex)
             {
@@ -407,6 +494,47 @@ namespace DilanCodeVS.Core.Agent
         private static string FirstText(JArray content) =>
             content.OfType<JObject>().Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]).FirstOrDefault()?.TrimStart();
 
+        /// <summary>
+        /// When Dilan stopped the model, or the model ended without saying anything: one more request, without tools,
+        /// for what it found and did and what is left, shown as its answer. Without it the turn ended in silence.
+        /// </summary>
+        private async Task<string> ClosingSummaryAsync(string lastText, string stopNote, CancellationToken ct)
+        {
+            var ask = (stopNote != null ? "[Dilan] You were stopped: " + stopNote + "\n" : "[Dilan] You ended without an answer.\n") +
+                      "Do not call any tool. Tell the user in a few sentences what you found and what you did, what is still unknown or " +
+                      "left to do, and what you would try next (another tool, or a fact the user could give you).";
+            JArray messages;
+            lock (_gate) messages = new JArray(_messages.Select(m => m.DeepClone()));
+            var endsWithAssistant = messages.Last is JObject final && (string)final["role"] == "assistant";
+            if (messages.Last is JObject last && (string)last["role"] == "user")
+            {
+                var content = last["content"] as JArray ?? new JArray(new JObject { ["type"] = "text", ["text"] = (string)last["content"] ?? "" });
+                content.Add(new JObject { ["type"] = "text", ["text"] = ask });
+                last["content"] = content;
+            }
+            else messages.Add(new JObject { ["role"] = "user", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = ask }) });
+            string summary;
+            try { summary = (await _client.CompleteAsync(SystemPrompt(false), messages, Math.Min(MaxTokens, 2048), ct).ConfigureAwait(false))?.Trim(); }
+            catch (Exception ex) when (!(ex is OperationCanceledException) || !ct.IsCancellationRequested) { summary = null; }
+            if (string.IsNullOrEmpty(summary))
+                return string.IsNullOrEmpty(lastText) ? (stopNote ?? "The model ended without an answer.") : lastText;
+            var id = Guid.NewGuid().ToString();
+            var message = new JObject
+            {
+                ["id"] = "msg_" + Guid.NewGuid().ToString("N"),
+                ["type"] = "message",
+                ["role"] = "assistant",
+                ["model"] = _model,
+                ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = summary }),
+                ["stop_reason"] = "end_turn",
+            };
+            Emit(new JObject { ["type"] = "assistant", ["message"] = message, ["session_id"] = _sessionId, ["parent_tool_use_id"] = null, ["uuid"] = id });
+            // The history keeps user and assistant turns alternating.
+            if (endsWithAssistant) AddMessage(new JObject { ["role"] = "user", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = ask }) }, Guid.NewGuid().ToString());
+            AddMessage(new JObject { ["role"] = "assistant", ["content"] = message["content"] }, id);
+            return summary;
+        }
+
         private void DrainSteering()
         {
             lock (_gate)
@@ -459,6 +587,20 @@ namespace DilanCodeVS.Core.Agent
             return tool.StartsWith(ide, StringComparison.Ordinal) ? tool.Substring(ide.Length) : tool;
         }
 
+        /// <summary>Loads the domains of the tools the user names ("run the tests with runTests"): the model may not think of LoadTools.</summary>
+        private void LoadDomainsNamedIn(string text)
+        {
+            if (!_options.ToolCatalog || string.IsNullOrEmpty(text)) return;
+            foreach (var tool in Tools)
+            {
+                var domain = ToolDomains.Of(tool.Name);
+                if (domain == null) continue;
+                var name = ShortName(tool.Name);
+                if (System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<![\w])" + System.Text.RegularExpressions.Regex.Escape(name) + @"(?![\w])", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    lock (_loadedDomains) _loadedDomains.Add(domain);
+            }
+        }
+
         private string DomainsSection()
         {
             if (!_options.ToolCatalog) return "";
@@ -501,6 +643,34 @@ namespace DilanCodeVS.Core.Agent
                 }
                 return Task.FromResult(new ToolResult(text.ToString().TrimEnd()));
             });
+
+        /// <summary>
+        /// The model wrote its change as a diff in the answer instead of calling Edit: the Edit calls it meant are added to
+        /// the message and run as usual (permission, review with Keep or Undo). A looping answer that wrote them is no longer a loop.
+        /// </summary>
+        /// <param name="mustAct">The model was told to act now (after a loop): a diff it writes is meant to be applied.</param>
+        private void WrittenEdits(JObject message, bool mustAct)
+        {
+            // Only when it is clear the model meant to apply it: a diff in an answer that proposes or reviews stays text.
+            if (!mustAct && (string)message["stop_reason"] != "loop") return;
+            if (_mode == "plan" || !(message["content"] is JArray content) || Tools.All(t => t.Name != "Edit")) return;
+            if (content.OfType<JObject>().Any(b => (string)b["type"] == "tool_use")) return;
+            var text = string.Concat(content.OfType<JObject>().Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
+            var calls = TextEdits.Find(text, _context.ReadFiles, _context.WorkingDirectory);
+            if (calls.Count == 0) return;
+            if ((string)message["stop_reason"] == "loop")
+                foreach (var block in content.OfType<JObject>())
+                {
+                    if (block["text"] != null) block["text"] = LoopDetector.Shorten((string)block["text"]);
+                    if (block["thinking"] != null) block["thinking"] = LoopDetector.Shorten((string)block["thinking"]);
+                }
+            foreach (var call in calls) content.Add(call);
+            message["stop_reason"] = "tool_use";
+        }
+
+        /// <summary>An &lt;ide_state&gt; block the model copied into its answer (small models do), with the code fence around it.</summary>
+        private static readonly System.Text.RegularExpressions.Regex EchoedIdeState =
+            new System.Text.RegularExpressions.Regex(@"(```[a-z]*\s*)?<ide_state[^>]*>[\s\S]*?</ide_state>(\s*```)?", System.Text.RegularExpressions.RegexOptions.Compiled);
 
         /// <summary>The IDE state sent with each message: only the latest one matters, the earlier ones are replaced to save context.</summary>
         private static readonly System.Text.RegularExpressions.Regex IdeStateBlock =
@@ -547,10 +717,11 @@ namespace DilanCodeVS.Core.Agent
 
         private int MaxTokens => _options.Provider.MaxOutputTokens > 0 ? _options.Provider.MaxOutputTokens : 8192;
 
-        private void Result(string text, bool error, Stopwatch started, int steps, JObject usage, string subtype = null)
+        private void Result(string text, bool error, Stopwatch started, int steps, JObject usage, string subtype = null, string note = null)
         {
             Emit(new JObject
             {
+                ["dilan_note"] = note,
                 ["type"] = "result",
                 ["subtype"] = subtype ?? (error ? "error_during_execution" : "success"),
                 ["is_error"] = error,
@@ -583,7 +754,17 @@ namespace DilanCodeVS.Core.Agent
             });
         }
 
-        private void Emit(JObject message) => MessageReceived?.Invoke(message);
+        /// <summary>Sends a message to the listeners; one that fails must not stop the agent.</summary>
+        private void Emit(JObject message)
+        {
+            var handlers = MessageReceived;
+            if (handlers == null) return;
+            foreach (Action<JObject> handler in handlers.GetInvocationList())
+            {
+                try { handler(message); }
+                catch (Exception e) { System.Diagnostics.Trace.WriteLine("Dilan: a message listener failed: " + e); }
+            }
+        }
 
         // ---------- hooks ----------
 
@@ -616,7 +797,11 @@ namespace DilanCodeVS.Core.Agent
             var tool = tools.FirstOrDefault(t => t.Name == name);
             if (tool == null) return Reply($"Unknown tool {name}. Available: {string.Join(", ", tools.Select(t => t.Name))}.", true);
             var domainOfTool = ToolDomains.Of(name);
-            if (domainOfTool != null) lock (_loadedDomains) _loadedDomains.Add(domainOfTool);
+            lock (_loadedDomains)
+            {
+                if (domainOfTool != null) _loadedDomains.Add(domainOfTool);
+                foreach (var follower in ToolDomains.FollowersOf(name)) _loadedDomains.Add(follower);
+            }
             if (_mode == "plan" && tool.Kind != ToolKind.Read) return Reply("Plan mode: you may only read. Present your plan with ExitPlanMode.", true);
 
             var pre = await HookAsync("PreToolUse", name, new JObject { ["tool_name"] = name, ["tool_input"] = input.DeepClone() }, ct).ConfigureAwait(false);
@@ -640,7 +825,9 @@ namespace DilanCodeVS.Core.Agent
                 result = name == TaskTool ? await RunSubagentAsync(input, id, ct).ConfigureAwait(false)
                     : await tool.RunAsync(input, _context, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            // A time limit of the tool itself, not the user's Stop: the turn goes on with the reason.
+            catch (OperationCanceledException) { return Reply($"{name} did not finish in time and was stopped. Try it with a narrower input, or another tool.", true); }
             catch (Exception ex) { return Reply(ex.Message, true); }
 
             var text = result.Text;

@@ -69,7 +69,7 @@ namespace DilanCodeVS
             var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             var budget = 80;
 
-            async System.Threading.Tasks.Task<JObject> Node(ISymbol symbol, int level)
+            async System.Threading.Tasks.Task<JObject> NodeAsync(ISymbol symbol, int level)
             {
                 var node = new JObject { ["symbol"] = symbol.ToDisplayString() };
                 if (level <= 0 || !seen.Add(symbol)) return node;
@@ -77,7 +77,7 @@ namespace DilanCodeVS
                 foreach (var caller in (await SymbolFinder.FindCallersAsync(symbol, _workspace.CurrentSolution, ct)).Where(c => c.IsDirect))
                 {
                     if (budget-- <= 0) break;
-                    var child = await Node(caller.CallingSymbol, level - 1);
+                    var child = await NodeAsync(caller.CallingSymbol, level - 1);
                     child["calls"] = new JArray(caller.Locations.Where(l => l.IsInSource).Take(5).Select(Describe));
                     callers.Add(child);
                 }
@@ -87,7 +87,7 @@ namespace DilanCodeVS
 
             var result = new JArray();
             foreach (var symbol in await SelectAsync(name, containingType, ct))
-                result.Add(await Node(symbol, Math.Max(1, Math.Min(depth, 5))));
+                result.Add(await NodeAsync(symbol, Math.Max(1, Math.Min(depth, 5))));
             return result;
         }
 

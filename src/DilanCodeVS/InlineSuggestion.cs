@@ -49,6 +49,9 @@ namespace DilanCodeVS
 
         public bool IsVisible => _text != null;
 
+        /// <summary>The suggestion shown, or null (for the remote control).</summary>
+        internal string Text => _text;
+
         public static InlineSuggestion For(IWpfTextView view) =>
             view.Properties.GetOrCreateSingletonProperty(() => new InlineSuggestion(view));
 
@@ -116,8 +119,12 @@ namespace DilanCodeVS
                 _completerKey = key;
             }
 
-            _request = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var token = _request.Token;
+            _request = new CancellationTokenSource();
+            var request = _request;
+            // Typing or Esc cancels the request (Dismiss); running out of time is said in the status bar.
+            var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(request.Token, timeout.Token);
+            var token = linked.Token;
             var position = snapshot.CreateTrackingPoint(caret.Position, PointTrackingMode.Negative);
             package.Host.Status("Dilan is thinking of a suggestion…");
             try
@@ -146,11 +153,21 @@ namespace DilanCodeVS
                 _position = position;
                 Draw();
             }
-            catch (OperationCanceledException) { }
-            catch (InvalidOperationException ex)
+            catch (OperationCanceledException) when (!request.IsCancellationRequested)
             {
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                package.Host.Status("Dilan: " + ex.Message);
+                package.Host.Status("Dilan: the model took more than a minute for a suggestion. A thinking model on a remote server, or a slow local one, may be too slow for suggestions.");
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is System.Net.Http.HttpRequestException || ex is DilanCodeVS.Core.Agent.ModelException || ex is System.IO.IOException)
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                package.Host.Status("Dilan: no suggestion. " + ex.Message);
+            }
+            finally
+            {
+                linked.Dispose();
+                timeout.Dispose();
             }
         }
 
@@ -210,6 +227,61 @@ namespace DilanCodeVS
         internal AdornmentLayerDefinition Layer = null;
 
         public void TextViewCreated(IWpfTextView textView) => InlineSuggestion.For(textView);
+    }
+
+    /// <summary>
+    /// Tab and Esc while a suggestion is shown, ahead of everything else: a command filter of the text view runs before
+    /// the editor's command handlers, where Roslyn, IntelliCode or Copilot took Tab first and it moved the code instead.
+    /// </summary>
+    [Export(typeof(IVsTextViewCreationListener))]
+    [ContentType("code")]
+    [TextViewRole(PredefinedTextViewRoles.Document)]
+    internal sealed class SuggestionKeyFilterListener : IVsTextViewCreationListener
+    {
+        [Import] internal IVsEditorAdaptersFactoryService Adapters = null;
+
+        public void VsTextViewCreated(IVsTextView textViewAdapter)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var view = Adapters.GetWpfTextView(textViewAdapter);
+            if (view == null) return;
+            var filter = new SuggestionKeyFilter(view);
+            if (textViewAdapter.AddCommandFilter(filter, out var next) == Microsoft.VisualStudio.VSConstants.S_OK) filter.Next = next;
+        }
+    }
+
+    internal sealed class SuggestionKeyFilter : Microsoft.VisualStudio.OLE.Interop.IOleCommandTarget
+    {
+        private readonly IWpfTextView _view;
+        internal Microsoft.VisualStudio.OLE.Interop.IOleCommandTarget Next;
+
+        public SuggestionKeyFilter(IWpfTextView view) => _view = view;
+
+        public int Exec(ref Guid group, uint id, uint options, IntPtr input, IntPtr output)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (group == Microsoft.VisualStudio.VSConstants.VSStd2K)
+            {
+                var suggestion = InlineSuggestion.For(_view);
+                if (suggestion.IsVisible && id == (uint)Microsoft.VisualStudio.VSConstants.VSStd2KCmdID.TAB)
+                {
+                    suggestion.Accept();
+                    return Microsoft.VisualStudio.VSConstants.S_OK;
+                }
+                if (suggestion.IsVisible && id == (uint)Microsoft.VisualStudio.VSConstants.VSStd2KCmdID.CANCEL)
+                {
+                    suggestion.Dismiss();
+                    return Microsoft.VisualStudio.VSConstants.S_OK;
+                }
+            }
+            return Next?.Exec(ref group, id, options, input, output) ?? (int)Microsoft.VisualStudio.OLE.Interop.Constants.OLECMDERR_E_NOTSUPPORTED;
+        }
+
+        public int QueryStatus(ref Guid group, uint count, Microsoft.VisualStudio.OLE.Interop.OLECMD[] commands, IntPtr text)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            return Next?.QueryStatus(ref group, count, commands, text) ?? (int)Microsoft.VisualStudio.OLE.Interop.Constants.OLECMDERR_E_NOTSUPPORTED;
+        }
     }
 
     [Export(typeof(ICommandHandler))]

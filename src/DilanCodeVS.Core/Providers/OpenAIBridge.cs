@@ -202,6 +202,11 @@ namespace DilanCodeVS.Core.Providers
             var anthropic = JObject.Parse(request.Body);
             var model = string.IsNullOrEmpty(settings.Model) ? (string)anthropic["model"] : settings.Model;
             anthropic["model"] = model;
+            if (ProviderCost.Blocked(settings.Kind, settings.BaseUrl, model))
+            {
+                await WriteJsonAsync(stream, 403, Error("permission_error", ProviderCost.BlockedMessage(model))).ConfigureAwait(false);
+                return;
+            }
             var baseUrl = ProviderSettings.OpenAIBase(settings.BaseUrl);
             if (settings.MaxOutputTokens > 0 && ((int?)anthropic["max_tokens"] ?? int.MaxValue) > settings.MaxOutputTokens)
                 anthropic["max_tokens"] = settings.MaxOutputTokens;
@@ -311,6 +316,17 @@ namespace DilanCodeVS.Core.Providers
     /// <summary>Asks a provider for its available models (generates no text).</summary>
     public static class ProviderModels
     {
+        /// <summary>"anthropic/qwen/qwen4-35b-a3b[1m]" → "qwen/qwen4-35b-a3b": how OpenRouter names its models in Anthropic's format.</summary>
+        public static string WithoutAnthropicFormat(string id)
+        {
+            if (id.StartsWith("anthropic/", StringComparison.Ordinal) && id.IndexOf('/', "anthropic/".Length) > 0) id = id.Substring("anthropic/".Length);
+            return id.EndsWith("[1m]", StringComparison.Ordinal) ? id.Substring(0, id.Length - 4) : id;
+        }
+
+        /// <summary>The id is one of the server's models written in Anthropic's format (and is not itself on the server).</summary>
+        public static bool IsAnthropicFormatOf(string id, ICollection<string> serverModels) =>
+            !serverModels.Contains(id) && WithoutAnthropicFormat(id) is var plain && plain != id && serverModels.Contains(plain);
+
         public static async Task<List<string>> ListAsync(ProviderSettings settings, CancellationToken ct, HttpMessageHandler handler = null)
         {
             using (var client = handler == null ? new HttpClient(ProviderHttp.CreateHandler(settings), true) : new HttpClient(handler, false))
@@ -323,7 +339,10 @@ namespace DilanCodeVS.Core.Providers
                     request.Headers.TryAddWithoutValidation("x-api-key", settings.ApiKey);
                     request.Headers.TryAddWithoutValidation("api-key", settings.ApiKey);
                 }
-                request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                // Only for the Anthropic API: with this header OpenRouter answers in Anthropic's format, 20 models
+                // whose ids ("anthropic/qwen/qwen4-35b-a3b[1m]") do not work with /chat/completions.
+                if (settings.Kind == ProviderKind.AnthropicCompatible)
+                    request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
                 using (var response = await client.SendAsync(request, ct).ConfigureAwait(false))
                 {
                     var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);

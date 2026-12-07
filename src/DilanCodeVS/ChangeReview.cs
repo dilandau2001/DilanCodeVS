@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -19,6 +19,9 @@ namespace DilanCodeVS
         private readonly ReviewSet _set = new ReviewSet();
 
         public static ChangeReview Instance { get; } = new ChangeReview();
+
+        /// <summary>Why the agent made each pending change, shown next to it.</summary>
+        public EditReasons Reasons { get; } = new EditReasons();
 
         /// <summary>Raised on the UI thread when what is pending changes.</summary>
         public event Action Changed;
@@ -42,11 +45,18 @@ namespace DilanCodeVS
 
         public bool IsPending(string path) => _set.Contains(path);
 
+        private void RaiseChanged()
+        {
+            Reasons.Retain(_set.Contains);
+            Changed?.Invoke();
+        }
+
         public IReadOnlyList<PendingHunk> Hunks(string path, string current) => _set.Hunks(path, current);
 
         public void Refresh()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            // Without forgetting reasons: one may arrive just before its file is captured.
             Changed?.Invoke();
         }
 
@@ -55,7 +65,7 @@ namespace DilanCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             foreach (var path in _set.Files) _set.Trim(path, Current(path));
-            Changed?.Invoke();
+            RaiseChanged();
         }
 
         public IReadOnlyList<(string path, int added, int removed)> Pending()
@@ -86,14 +96,14 @@ namespace DilanCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             foreach (var path in _set.Files) _set.Forget(path);
-            Changed?.Invoke();
+            RaiseChanged();
         }
 
         public void Keep(string path, int index)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             _set.Keep(path, Current(path), index);
-            Changed?.Invoke();
+            RaiseChanged();
         }
 
         public void Undo(string path, int index)
@@ -102,7 +112,7 @@ namespace DilanCodeVS
             var current = Current(path);
             Write(path, _set.Undo(path, current, index));
             _set.Trim(path, Current(path));
-            Changed?.Invoke();
+            RaiseChanged();
         }
 
         /// <summary>path null: every pending file.</summary>
@@ -110,7 +120,7 @@ namespace DilanCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             foreach (var file in path == null ? _set.Files : new[] { path }) _set.Forget(file);
-            Changed?.Invoke();
+            RaiseChanged();
         }
 
         public void UndoAll(string path = null)
@@ -124,7 +134,7 @@ namespace DilanCodeVS
                 else Write(file, _set.Baseline(file));
                 _set.Forget(file);
             }
-            Changed?.Invoke();
+            RaiseChanged();
         }
 
         // A file the agent created is moved to a temporary folder instead of being deleted.

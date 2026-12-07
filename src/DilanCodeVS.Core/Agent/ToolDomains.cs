@@ -18,7 +18,7 @@ namespace DilanCodeVS.Core.Agent
             ("debugger", "Start, pause, step and stop debugging; breakpoints and tracepoints; evaluate expressions; threads; break on exceptions; attach to a process; open crash dumps."),
             ("code", "Roslyn code intelligence (C#/VB): find references, implementations, call and type hierarchies, project graph, Quick Info of a symbol."),
             ("refactoring", "Roslyn rename, format document, add files to old-style projects."),
-            ("testing", "List and run tests (Test Explorer), debug one test, code coverage."),
+            ("testing", "List the tests of the solution, code coverage."),
             ("editor", "Open files at a place, list open editors, the selection, the Output window panes, clipboard."),
             ("profiling", "Sample the CPU of the app being debugged to find hot spots."),
             ("ui", "Screenshots of windows, the UI automation tree and actions to drive the app being developed."),
@@ -37,7 +37,8 @@ namespace DilanCodeVS.Core.Agent
             ["findReferences"] = "code", ["findImplementations"] = "code", ["callHierarchy"] = "code", ["typeHierarchy"] = "code",
             ["getProjectGraph"] = "code", ["quickInfo"] = "code", ["findSymbols"] = "code",
             ["renameSymbol"] = "refactoring", ["formatDocument"] = "refactoring", ["addFileToProject"] = "refactoring",
-            ["listTests"] = "testing", ["runTests"] = "testing", ["debugTest"] = "testing", ["testCoverage"] = "testing",
+            // runTests and debugTest are essential: a small model asked to fix tests does not think of loading them first.
+            ["listTests"] = "testing", ["testCoverage"] = "testing",
             ["openFile"] = "editor", ["getOpenEditors"] = "editor", ["getCurrentSelection"] = "editor", ["getLatestSelection"] = "editor",
             ["readOutput"] = "editor", ["setClipboard"] = "editor",
             ["profileSample"] = "profiling",
@@ -59,6 +60,12 @@ namespace DilanCodeVS.Core.Agent
                 return parts.Length == 3 ? "mcp:" + parts[1] : null;
             }
             return ByTool.TryGetValue(toolName, out var domain) ? domain : null;
+        }
+
+        /// <summary>Domains a tool needs next: debugTest leaves the test paused in the debugger.</summary>
+        public static IEnumerable<string> FollowersOf(string toolName)
+        {
+            if (toolName != null && toolName.EndsWith("debugTest", StringComparison.Ordinal)) yield return "debugger";
         }
 
         public static string SummaryOf(string domain) =>

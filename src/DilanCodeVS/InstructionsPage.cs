@@ -95,18 +95,20 @@ namespace DilanCodeVS
 
         private void Open(string item)
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             if (!_package.OpenClaudeFile(item))
                 MessageBox.Show(Window.GetWindow(this), "Open a solution or folder first.", DilanCodeVS.Core.Product.Name, MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         private void FillCustomizations()
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             _customizations.Items.Clear();
             foreach (var item in _package.ListCustomizations())
             {
                 var check = new CheckBox { IsChecked = item.Enabled, Content = $"{item.Name}   ({item.Kind}, {item.Scope})", Tag = item, Margin = new Thickness(2) };
-                check.Checked += (s, e) => SetEnabled(item, true);
-                check.Unchecked += (s, e) => SetEnabled(item, false);
+                check.Checked += (s, e) => { ThreadHelper.ThrowIfNotOnUIThread(); SetEnabled(item, true); };
+                check.Unchecked += (s, e) => { ThreadHelper.ThrowIfNotOnUIThread(); SetEnabled(item, false); };
                 check.ToolTip = item.Path;
                 _customizations.Items.Add(new ListBoxItem { Content = check, Tag = item });
             }
@@ -118,6 +120,7 @@ namespace DilanCodeVS
 
         private void SetEnabled(Customization item, bool enabled)
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             try { Customizations.SetEnabled(item.Path, enabled); }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { Warn(ex.Message); }
             FillCustomizations();
@@ -125,6 +128,7 @@ namespace DilanCodeVS
 
         private void OpenSelected()
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             var item = Selected;
             if (item == null) return;
             var file = Directory.Exists(item.Path) ? Directory.GetFiles(item.Path, "*.md").FirstOrDefault() ?? item.Path : item.Path;
@@ -133,6 +137,7 @@ namespace DilanCodeVS
 
         private void RemoveSelected()
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             var item = Selected;
             if (item == null) return;
             if (MessageBox.Show(Window.GetWindow(this), $"Remove the {item.Kind} '{item.Name}'? It is moved to a backup folder.", DilanCodeVS.Core.Product.Name,
@@ -144,6 +149,7 @@ namespace DilanCodeVS
 
         private void InstallSkill(bool zip)
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             string source;
             if (zip)
             {
@@ -166,8 +172,11 @@ namespace DilanCodeVS
             FillCustomizations();
         }
 
-        private async void Run(params string[] args)
+        private void Run(params string[] args) => _package.JoinableTaskFactory.RunAsync(() => RunAsync(args)).FileAndForget("dilan/claudeCommand");
+
+        private async System.Threading.Tasks.Task RunAsync(string[] args)
         {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             _output.Visibility = Visibility.Visible;
             _output.Text = "Running claude " + string.Join(" ", args) + "…";
             var text = await _package.RunClaudeCommandAsync(Window.GetWindow(this), args);
@@ -177,6 +186,7 @@ namespace DilanCodeVS
 
         private void Console(string arguments)
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             try { _package.OpenClaudeConsole(arguments); }
             catch (InvalidOperationException ex) { Warn(ex.Message); }
         }

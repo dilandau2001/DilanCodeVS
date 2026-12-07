@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.Linq;
@@ -60,12 +60,21 @@ namespace DilanCodeVS
             return brush;
         }
 
-        private void OnTextChanged(object sender, TextContentChangedEventArgs e) => Update();
+        private void OnTextChanged(object sender, TextContentChangedEventArgs e)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            Update();
+        }
 
-        private void OnLayoutChanged(object sender, TextViewLayoutChangedEventArgs e) => Draw();
+        private void OnLayoutChanged(object sender, TextViewLayoutChangedEventArgs e)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            Draw();
+        }
 
         public void Update()
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             if (_path == null || _view.IsClosed) return;
             var hadHunks = _hunks.Count > 0;
             _hunks = ChangeReview.Instance.IsPending(_path)
@@ -85,6 +94,7 @@ namespace DilanCodeVS
 #pragma warning disable VSTHRD001, VSTHRD110 // It can be called during a layout in progress: it is postponed.
             _view.VisualElement.Dispatcher.BeginInvoke((Action)(() =>
             {
+                ThreadHelper.ThrowIfNotOnUIThread();
                 if (_view.IsClosed || _view.InLayout || _view.TextViewLines == null) return;
                 var first = _view.TextViewLines.FirstVisibleLine;
                 _view.DisplayTextLineContainingBufferPosition(first.Start, first.Top - _view.ViewportTop, ViewRelativePosition.Top);
@@ -104,6 +114,7 @@ namespace DilanCodeVS
 
         private void Draw()
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             if (_view.IsClosed || _view.InLayout || _view.TextViewLines == null) return;
             var background = _view.GetAdornmentLayer(BackgroundLayer);
             var controls = _view.GetAdornmentLayer(ControlsLayer);
@@ -113,6 +124,7 @@ namespace DilanCodeVS
             var snapshot = _view.TextSnapshot;
             var font = _view.FormattedLineSource?.DefaultTextProperties;
             if (font == null) return;
+            var explained = new HashSet<string>();
             foreach (var hunk in _hunks)
             {
                 var number = Math.Max(0, Math.Min(hunk.NewStart, snapshot.LineCount - 1));
@@ -152,6 +164,11 @@ namespace DilanCodeVS
                 }
 
                 var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+                var addedLines = Enumerable.Range(hunk.NewStart, Math.Max(0, Math.Min(hunk.AddedCount, snapshot.LineCount - hunk.NewStart)))
+                    .Select(i => snapshot.GetLineFromLineNumber(i).GetText()).ToList();
+                var reason = ChangeReview.Instance.Reasons.For(_path, addedLines);
+                // The whole reason the first time; on the other blocks of the same change, only the icon (hover shows it).
+                if (reason != null) buttons.Children.Add(Reason(reason, explained.Add(reason)));
                 buttons.Children.Add(Button("✓ Keep", "Accept this change", hunk.Index, keep: true));
                 buttons.Children.Add(Button("✗ Undo", "Restore the previous text", hunk.Index, keep: false));
                 buttons.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -159,6 +176,31 @@ namespace DilanCodeVS
                 Canvas.SetTop(buttons, line.TextTop - (hunk.Removed.Count > 0 ? _view.LineHeight : 0));
                 controls.AddAdornment(AdornmentPositioningBehavior.TextRelative, line.Extent, null, buttons, null);
             }
+        }
+
+        /// <summary>Why the agent made the change: a short text (the whole one on hover).</summary>
+        private FrameworkElement Reason(string reason, bool full)
+        {
+            var text = new TextBlock
+            {
+                Text = full ? "\U0001F4A1 " + reason : "\U0001F4A1",
+                FontSize = 11,
+                FontStyle = FontStyles.Italic,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = Math.Max(160, _view.ViewportWidth * 0.45),
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = Brushes.White,
+            };
+            var tip = new TextBlock { Text = "Why Dilan made this change:\n" + reason, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 };
+            return new Border
+            {
+                Child = text,
+                ToolTip = tip,
+                Padding = new Thickness(6, 0, 6, 0),
+                Margin = new Thickness(0, 0, 2, 0),
+                Background = Frozen(Color.FromArgb(220, 60, 70, 110)),
+                CornerRadius = new CornerRadius(2),
+            };
         }
 
         private Button Button(string text, string tip, int index, bool keep)
@@ -202,7 +244,11 @@ namespace DilanCodeVS
         [Order(After = PredefinedAdornmentLayers.Caret)]
         internal AdornmentLayerDefinition Controls = null;
 
-        public void TextViewCreated(IWpfTextView textView) => ReviewAdornment.For(textView).Update();
+        public void TextViewCreated(IWpfTextView textView)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            ReviewAdornment.For(textView).Update();
+        }
 
         public ILineTransformSource Create(IWpfTextView textView) => ReviewAdornment.For(textView);
     }

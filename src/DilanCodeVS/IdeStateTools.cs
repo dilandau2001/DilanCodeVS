@@ -110,7 +110,6 @@ namespace DilanCodeVS
                 var count = 0;
                 foreach (var project in Projects())
                 {
-                    ThreadHelper.ThrowIfNotOnUIThread();
                     if (project.Kind == EnvDTE.Constants.vsProjectKindMisc) continue;
                     var path = Property(() => { ThreadHelper.ThrowIfNotOnUIThread(); return project.FullName; });
                     if (string.IsNullOrEmpty(path)) continue;
@@ -123,6 +122,27 @@ namespace DilanCodeVS
             var tree = CodeSearch.Tree(root);
             if (tree.Length > 0)
                 text.Append("Source folders (build output such as bin, obj and .vs left out; the number of source files of each):\n").Append(tree).Append('\n');
+            // Code outside the solution folder (CMake, makefiles: the solution is generated in a build folder).
+            try
+            {
+                var index = _index;
+                if (index == null)
+                {
+                    var (folder, projects, extra) = SolutionParts();
+                    if (folder != null) index = new SolutionIndex(folder, projects, extra);
+                }
+                if (index != null && index.Roots.Count > 0)
+                {
+                    text.Append("The solution's source files are outside its folder, in: ").Append(string.Join(", ", index.Roots))
+                        .Append(". Read, Glob, Grep, LS and searchCode search there too.\n");
+                    foreach (var outside in index.Roots.Take(4))
+                    {
+                        var outsideTree = CodeSearch.Tree(outside, 3, 60);
+                        if (outsideTree.Length > 0) text.Append(outside).Append(":\n").Append(outsideTree).Append('\n');
+                    }
+                }
+            }
+            catch (Exception) { /* the map without them */ }
             return text.ToString();
         }
 
@@ -159,6 +179,7 @@ namespace DilanCodeVS
             Section("Open documents", () => WriteOpenDocuments(text, root));
             Section("Error List", () => WriteErrorList(text, root, editor?.Path));
             Section("Build", () => WriteBuild(text));
+            Section("Tests", () => WriteTests(text, root));
             Section("Debugger", () => WriteDebugger(text, root));
             Section("Output", () => WriteOutput(text));
 
@@ -312,14 +333,35 @@ namespace DilanCodeVS
             }
         }
 
+        /// <summary>The last test run of the agent (Test Explorer results are not available to extensions).</summary>
+        private static void WriteTests(StringBuilder text, string root)
+        {
+            var last = LastTestRun;
+            if (last == null || (DateTime.Now - last.Value.Time).TotalHours > 4) return;
+            var (time, filter, report) = last.Value;
+            text.Append("Last test run by Dilan (").Append(time.ToString("HH:mm")).Append(filter != null ? ", filter " + filter : "").Append("): ")
+                .Append((int?)report["passed"] ?? 0).Append(" passed, ").Append((int?)report["failed"] ?? 0).Append(" failed, ")
+                .Append((int?)report["skipped"] ?? 0).Append(" skipped\n");
+            foreach (var failure in (report["failures"] as JArray ?? new JArray()).OfType<JObject>().Take(10))
+            {
+                text.Append("  FAILED ").Append((string)failure["test"]);
+                if (failure["failsAt"] != null) text.Append(" at ").Append(Relative(root, ((string)failure["failsAt"]).Split(new[] { ": " }, 2, StringSplitOptions.None)[0]));
+                if (failure["changedInBranch"] is JArray culprits && culprits.Count > 0) text.Append(" (in code changed by the branch)");
+                text.Append(": ").Append(Shorten(((string)failure["message"] ?? "").Split('\n')[0], 200)).Append('\n');
+            }
+        }
+
         private void WriteDebugger(StringBuilder text, string root)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var state = DebugState();
             var mode = (string)state["mode"];
             if (mode == "notDebugging") { text.Append("Debugger: not debugging\n"); return; }
-            if (mode == "running") { text.Append("Debugger: the program is running (not paused)\n"); return; }
-            text.Append("Debugger: PAUSED (").Append((string)state["reason"]).Append(")\n");
+            var process = Property(() => { ThreadHelper.ThrowIfNotOnUIThread(); return Path.GetFileName(_dte.Debugger.CurrentProcess?.Name ?? ""); });
+            var testHost = process != null && process.IndexOf("testhost", StringComparison.OrdinalIgnoreCase) >= 0;
+            var what = string.IsNullOrEmpty(process) ? "" : testHost ? " — debugging a unit test (" + process + ")" : " — process " + process;
+            if (mode == "running") { text.Append("Debugger: the program is running (not paused)").Append(what).Append('\n'); return; }
+            text.Append("Debugger: PAUSED (").Append((string)state["reason"]).Append(')').Append(what).Append('\n');
             if (state["exception"] != null) text.Append("  Exception: ").Append((string)state["exception"]).Append('\n');
             if (state["callStack"] is JArray stack && stack.Count > 0)
             {
@@ -606,12 +648,37 @@ namespace DilanCodeVS
                     }
                 }
             }
+            // The files and C/C++ declarations of the solution as Solution Explorer knows them, also outside the
+            // solution folder (a solution generated by CMake or makefiles in a build folder).
+            SolutionIndex index = null;
+            try { index = GetSolutionIndex(); }
+            catch (Exception ex) when (!(ex is OperationCanceledException)) { }
+            var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (wantsSymbols && index != null)
+            {
+                var nativeKind = kind == "type" || kind == "types" ? "type" : kind == "member" || kind == "members" ? "function" : kind;
+                foreach (var symbol in index.NativeSymbols(query, max * 2, ct))
+                {
+                    var isType = symbol.Kind == "class" || symbol.Kind == "struct" || symbol.Kind == "enum" || symbol.Kind == "union" || symbol.Kind == "namespace";
+                    if (nativeKind == "type" && !isType) continue;
+                    if (nativeKind != null && nativeKind != "type" && !symbol.Kind.StartsWith(nativeKind.TrimEnd('s'), StringComparison.Ordinal)) continue;
+                    found.Add((symbol.Score, isType ? 0 : 1, $"{symbol.Kind} {symbol.Name}  {Relative(root, symbol.File)}:{symbol.Line}"));
+                }
+            }
+            if (wantsFiles && index != null)
+                foreach (var file in index.FilesLike(query, max))
+                    if (listed.Add(file.Path)) found.Add((file.Score, 2, "file " + Relative(root, file.Path)));
             if (wantsFiles && root != null)
                 foreach (var file in CodeSearch.Files(root, query, max))
-                    found.Add((file.Score, 2, "file " + Relative(root, file.Path)));
+                    if (listed.Add(file.Path)) found.Add((file.Score, 2, "file " + Relative(root, file.Path)));
+            if (wantsFiles && index != null)
+                foreach (var outside in index.Roots)
+                    foreach (var file in CodeSearch.Files(outside, query, max))
+                        if (listed.Add(file.Path)) found.Add((file.Score, 2, "file " + file.Path));
 
             if (found.Count == 0)
-                return $"Nothing named like '{query}'. Try a shorter part of the name, CamelCase initials, or Grep to search the text.";
+                return $"Nothing named like '{query}' in the solution" + (index != null && index.Roots.Count > 0 ? " (also searched " + string.Join(", ", index.Roots) + ")" : "") +
+                       ". Try a shorter part of the name or CamelCase initials; Grep searches the text of every file.";
             var best = found.OrderByDescending(f => f.Score).ThenBy(f => f.Order).ThenBy(f => f.Line.Length).Take(max).Select(f => f.Line).ToList();
             return string.Join("\n", best) + (found.Count > max ? $"\n… {found.Count - max} more: be more specific or pass kind." : "");
         }

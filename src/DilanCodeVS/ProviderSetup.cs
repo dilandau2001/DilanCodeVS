@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -52,6 +52,7 @@ namespace DilanCodeVS
             var proxy = configuration.Proxy.Clone();
             proxy.Password = SecretStore.Unprotect(proxy.ProtectedPassword);
             ProxySettings.Current = proxy;
+            ProviderCost.AllowPaid = configuration.AllowPaid;
             var active = configuration.Active;
             var settings = active.ToSettings(SecretStore.Unprotect(active.ProtectedKey));
             ModelProvider.Current = settings;

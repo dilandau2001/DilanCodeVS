@@ -46,6 +46,8 @@ namespace DilanCodeVS
                 var all = document.StartPoint.CreateEditPoint().GetText(document.EndPoint)
                     .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
                     .Where(l => contains == null || l.IndexOf(contains, StringComparison.OrdinalIgnoreCase) >= 0)
+                    // Module loads and thread exits fill the Debug pane and say nothing about the bug.
+                    .Where(l => !debug || contains != null || !Core.Agent.DebuggerText.IsNoise(l))
                     .ToArray();
                 var count = Math.Max(1, Math.Min(lines, 1000));
                 return string.Join("\n", all.Skip(Math.Max(0, all.Length - count)));

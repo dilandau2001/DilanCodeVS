@@ -122,6 +122,7 @@ namespace DilanCodeVS
                 _console.Output += text => TerminalOutput?.Invoke(this, new TerminalOutputEventArgs(text));
                 Loaded += (s, e) =>
                 {
+                    ThreadHelper.ThrowIfNotOnUIThread();
                     ApplyTheme();
                     if (!_started) _control.Connection = this;
                     _control.Focus();

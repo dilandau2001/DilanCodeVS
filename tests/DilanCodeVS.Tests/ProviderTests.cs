@@ -180,6 +180,178 @@ namespace DilanCodeVS.Tests
             }
         }
 
+        [Fact]
+        public async Task OpenRouter_models_are_listed_with_ids_that_chat_completions_accepts()
+        {
+            // OpenRouter answers in Anthropic's format when it sees anthropic-version: "anthropic/qwen/qwen4-35b-a3b[1m]".
+            var server = new FakeModels();
+            var openAI = new ProviderSettings { Kind = ProviderKind.OpenAICompatible, BaseUrl = "https://openrouter.ai/api/v1", ApiKey = "sk-or-test" };
+            Assert.Equal(new[] { "google/gemma-4-31b-it:free", "qwen/qwen4-35b-a3b" }, await ProviderModels.ListAsync(openAI, CancellationToken.None, server));
+            Assert.False(server.AnthropicVersion);
+
+            var anthropic = new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://localhost:1234", ApiKey = "x" };
+            await ProviderModels.ListAsync(anthropic, CancellationToken.None, server);
+            Assert.True(server.AnthropicVersion);
+
+            // Ids saved by earlier versions are recognised (and real Anthropic models on OpenRouter are not touched).
+            var listed = new[] { "qwen/qwen4-35b-a3b", "~recursive/flint-latest:free", "anthropic/claude-sonnet-5" };
+            Assert.True(ProviderModels.IsAnthropicFormatOf("anthropic/qwen/qwen4-35b-a3b[1m]", listed));
+            Assert.True(ProviderModels.IsAnthropicFormatOf("anthropic/~recursive/flint-latest:free", listed));
+            Assert.False(ProviderModels.IsAnthropicFormatOf("anthropic/claude-sonnet-5", listed));
+            Assert.False(ProviderModels.IsAnthropicFormatOf("my-own-model", listed));
+            Assert.Equal("qwen/qwen4-35b-a3b", ProviderModels.WithoutAnthropicFormat("anthropic/qwen/qwen4-35b-a3b[1m]"));
+        }
+
+        [Fact]
+        public async Task A_busy_server_is_asked_again_and_other_errors_are_not()
+        {
+            var settings = new ProviderSettings { Kind = ProviderKind.OpenAICompatible, BaseUrl = "https://openrouter.ai/api/v1", Model = "google/gemma-4-31b-it:free" };
+            var request = new JObject { ["max_tokens"] = 100, ["messages"] = new JArray(new JObject { ["role"] = "user", ["content"] = "hi" }) };
+
+            var busy = new Busy(429, 2);
+            var notices = new List<string>();
+            using (var client = new DilanCodeVS.Core.Agent.ModelClient(settings, busy) { RetryDelays = new[] { TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero }, Retrying = notices.Add })
+            {
+                var message = await client.StreamAsync(request, _ => { }, CancellationToken.None);
+                Assert.Equal("Hello there", (string)message["content"][0]["text"]);
+            }
+            Assert.Equal(3, busy.Calls);
+            Assert.Equal(2, notices.Count);
+            Assert.Contains("429", notices[0]);
+
+            var refused = new Busy(400, 5);
+            using (var client = new DilanCodeVS.Core.Agent.ModelClient(settings, refused) { RetryDelays = new[] { TimeSpan.Zero } })
+            {
+                var error = await Assert.ThrowsAsync<DilanCodeVS.Core.Agent.ModelException>(() => client.StreamAsync(request, _ => { }, CancellationToken.None));
+                Assert.Contains("Google AI Studio: gemma is temporarily rate-limited upstream", error.Message);   // OpenRouter's real reason
+            }
+            Assert.Equal(1, refused.Calls);
+
+            var always = new Busy(503, 10);
+            using (var client = new DilanCodeVS.Core.Agent.ModelClient(settings, always) { RetryDelays = new[] { TimeSpan.Zero, TimeSpan.Zero } })
+                await Assert.ThrowsAsync<DilanCodeVS.Core.Agent.ModelException>(() => client.StreamAsync(request, _ => { }, CancellationToken.None));
+            Assert.Equal(3, always.Calls);
+        }
+
+        [Fact]
+        public async Task Stop_ends_the_call_at_once_even_while_the_server_is_still_writing()
+        {
+            // A model that sends one word and then keeps the connection open, and whose stream, like .NET Framework's,
+            // only closes when the server finishes: Stop must not wait for it.
+            var server = new Hanging();
+            var settings = new ProviderSettings { Kind = ProviderKind.OpenAICompatible, BaseUrl = "http://localhost:1234", Model = "m" };
+            var request = new JObject { ["max_tokens"] = 100, ["messages"] = new JArray(new JObject { ["role"] = "user", ["content"] = "hi" }) };
+            using (var client = new DilanCodeVS.Core.Agent.ModelClient(settings, server))
+            using (var stop = new CancellationTokenSource())
+            {
+                var words = new List<string>();
+                var call = client.StreamAsync(request, e => { if ((string)e["delta"]?["text"] is string w) words.Add(w); }, stop.Token);
+                await server.FirstWordSent.Task;
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                stop.Cancel();
+                Assert.True(timer.ElapsedMilliseconds < 500, "Cancel waited " + timer.ElapsedMilliseconds + " ms");
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call).WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.True(timer.ElapsedMilliseconds < 2000, "Stop took " + timer.ElapsedMilliseconds + " ms");
+            }
+            server.Finish.TrySetResult(true);
+        }
+
+        private sealed class Hanging : HttpMessageHandler
+        {
+            public readonly TaskCompletionSource<bool> FirstWordSent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            public readonly TaskCompletionSource<bool> Finish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+                Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new SlowStream(this)) });
+
+            private sealed class SlowStream : System.IO.Stream
+            {
+                private readonly Hanging _owner;
+                private bool _sent;
+                public SlowStream(Hanging owner) { _owner = owner; }
+
+                public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+                {
+                    if (!_sent)
+                    {
+                        _sent = true;
+                        var data = Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n");
+                        Array.Copy(data, 0, buffer, offset, data.Length);
+                        _owner.FirstWordSent.TrySetResult(true);
+                        return data.Length;
+                    }
+                    await _owner.Finish.Task;   // the server is still generating (ignores the token, like a ConnectStream)
+                    return 0;
+                }
+
+                public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+                protected override void Dispose(bool disposing) { if (disposing) _owner.Finish.Task.Wait(); base.Dispose(disposing); }   // closing drains
+                public override bool CanRead => true;
+                public override bool CanSeek => false;
+                public override bool CanWrite => false;
+                public override long Length => throw new NotSupportedException();
+                public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+                public override void Flush() { }
+                public override long Seek(long offset, System.IO.SeekOrigin origin) => throw new NotSupportedException();
+                public override void SetLength(long value) => throw new NotSupportedException();
+                public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            }
+        }
+
+        [Fact]
+        public async Task Suggestions_ask_a_local_model_not_to_think_first()
+        {
+            // Gemma 4 thought 80 s before a three-line suggestion, and the suggestion was cancelled without a word.
+            async Task<JObject> Sent(string url, bool oneShot)
+            {
+                var server = new FakeOpenAI();
+                using (var client = new DilanCodeVS.Core.Agent.ModelClient(new ProviderSettings { Kind = ProviderKind.OpenAICompatible, BaseUrl = url, Model = "google/gemma-4-26b-a4b-qat", ApiKey = "k" }, server))
+                {
+                    var messages = new JArray(new JObject { ["role"] = "user", ["content"] = "File: a.cs\nint Add(int a, int b) { <CURSOR/> }" });
+                    if (oneShot) await client.CompleteAsync("You are a code completion engine.", messages, 100, CancellationToken.None);
+                    else await client.StreamAsync(new JObject { ["max_tokens"] = 100, ["messages"] = messages }, _ => { }, CancellationToken.None);
+                }
+                return server.Body;
+            }
+
+            var local = await Sent("http://localhost:1234", true);
+            Assert.Equal("none", (string)local["reasoning_effort"]);
+            Assert.Null(local["dilan_no_thinking"]);
+            Assert.Null((await Sent("https://llm.mycompany.com/v1", true))["reasoning_effort"]);   // remote: may not know the value
+            Assert.Null((await Sent("http://localhost:1234", false))["reasoning_effort"]);         // the agent's turns may think
+        }
+
+        /// <summary>Answers <c>status</c> the first <c>times</c> requests, then a normal streamed answer.</summary>
+        private sealed class Busy : HttpMessageHandler
+        {
+            private readonly int _status, _times;
+            public int Calls;
+            public Busy(int status, int times) { _status = status; _times = times; }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                if (++Calls <= _times)
+                    return Task.FromResult(new HttpResponseMessage((HttpStatusCode)_status) { Content = new StringContent("{\"error\":{\"message\":\"Provider returned error\",\"code\":" + _status + ",\"metadata\":{\"raw\":\"gemma is temporarily rate-limited upstream\",\"provider_name\":\"Google AI Studio\"}}}") });
+                var sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello there\"}}]}\n\n" +
+                          "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") });
+            }
+        }
+
+        private sealed class FakeModels : HttpMessageHandler
+        {
+            public bool AnthropicVersion;
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                AnthropicVersion = request.Headers.Contains("anthropic-version");
+                var json = AnthropicVersion
+                    ? "{\"data\":[{\"id\":\"anthropic/qwen/qwen4-35b-a3b[1m]\"}],\"has_more\":true}"
+                    : "{\"data\":[{\"id\":\"qwen/qwen4-35b-a3b\"},{\"id\":\"google/gemma-4-31b-it:free\"}]}";
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+            }
+        }
+
         private sealed class FakeOpenAI : HttpMessageHandler
         {
             public string Url, Authorization;

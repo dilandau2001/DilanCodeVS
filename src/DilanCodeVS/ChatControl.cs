@@ -36,6 +36,7 @@ namespace DilanCodeVS
 
         public ChatControl(DilanCodePackage package)
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             _primary = _primaryControl == null;
             if (_primary) _primaryControl = this;
             _package = package;
@@ -103,11 +104,14 @@ namespace DilanCodeVS
         {
             var message = data == null ? new JObject() : JObject.FromObject(data);
             message["type"] = type;
+            // The dispatcher keeps the messages in order whatever thread posts them; switching with JTF would not.
+#pragma warning disable VSTHRD001
             _ = Dispatcher.InvokeAsync(() =>
             {
                 if (_pageReady) _web.CoreWebView2.PostWebMessageAsJson(message.ToString(Formatting.None));
                 else _queued.Add(message);
             });
+#pragma warning restore VSTHRD001
         }
 
         public void Mention(string filePath, int? startLine, int endLine)
@@ -162,6 +166,7 @@ namespace DilanCodeVS
 
         private Conversation For(string tab)
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             if (!_conversations.TryGetValue(tab, out var conversation))
             {
                 conversation = new Conversation(_package, (type, data) => PostTo(tab, type, data), ConfirmTrust);
@@ -311,6 +316,8 @@ namespace DilanCodeVS
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             try
             {
+                var provider = DilanCodeVS.Core.Providers.ModelProvider.Current;
+                if (provider != null) DilanCodeVS.Core.Providers.ProviderCost.Check(provider.Kind, provider.BaseUrl, provider.Model);
                 var content = new JArray();
                 foreach (var image in message["images"] as JArray ?? new JArray())
                     content.Add(new JObject
@@ -346,6 +353,37 @@ namespace DilanCodeVS
 
         /// <summary>Sends a request from a Visual Studio menu to the active tab.</summary>
         public void Ask(string prompt) => Post("prompt", new { text = prompt });
+
+        // ---------- remote control (development, see RemoteControl) ----------
+
+        /// <summary>Sends a prompt as if the user typed it, in the active tab or in a new one.</summary>
+        internal void RemoteAsk(string text, bool newTab) => Post("remote", new { text, newTab });
+
+        internal bool RemoteAnswer(string id, bool allow)
+        {
+            foreach (var conversation in _conversations.Values)
+                if (conversation.HasPermission(id))
+                {
+                    conversation.Respond(id, new JObject { ["id"] = id, ["allow"] = allow, ["reason"] = allow ? null : "Rejected remotely." });
+                    return true;
+                }
+            return false;
+        }
+
+        internal async System.Threading.Tasks.Task RemoteStopAsync()
+        {
+            foreach (var conversation in _conversations.Values.ToList()) await conversation.InterruptAsync();
+        }
+
+        internal JArray RemoteTabs() => new JArray(_conversations.Select(pair => new JObject
+        {
+            ["tab"] = pair.Key,
+            ["busy"] = pair.Value.Busy,
+            ["sessionId"] = pair.Value.SessionId,
+            ["mode"] = pair.Value.Mode,
+            ["lastResult"] = pair.Value.LastResult,
+            ["permissions"] = pair.Value.PendingPermissions(),
+        }));
         /// <summary>
         /// What the user is doing in Visual Studio (file, caret, code on screen, mouse, problems, build, debugger and
         /// output) for the agent. Only the open file or the selection if the full state is not available.

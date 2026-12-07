@@ -17,6 +17,9 @@
     <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="4.14.0" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2094" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" ExcludeAssets="runtime" />
+    <!-- The VS SDK brings MessagePack 2.5.192, which has known vulnerabilities (NU1903). It is only compiled against:
+         the extension never ships it (Visual Studio loads its own copy). The patched version silences the warning. -->
+    <PackageReference Include="MessagePack" Version="2.5.307" ExcludeAssets="runtime" PrivateAssets="all" />
     <ProjectReference Include="..\DilanCodeVS.Core\DilanCodeVS.Core.csproj" />
     <Reference Include="Microsoft.CSharp" />
     <Reference Include="System.Design" />

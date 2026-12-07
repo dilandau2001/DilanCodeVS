@@ -21,7 +21,11 @@ namespace DilanCodeVS.Core.Agent
     {
         private const int MaxOutput = 30000;
         private static readonly HashSet<string> SkippedFolders = new HashSet<string>(
-            new[] { ".git", ".vs", "bin", "obj", "node_modules", "packages", ".idea", "TestResults" }, StringComparer.OrdinalIgnoreCase);
+            new[] { ".git", ".vs", "bin", "obj", "node_modules", "packages", ".idea", "TestResults", "CMakeFiles" }, StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Shown to the user next to the change (💡), to decide whether to keep it or undo it.</summary>
+        private const string ReasonParameter =
+            "reason:string:For the user, one or two sentences: what causes the problem and why this change fixes it (for example, whether the code or the test was wrong and how you know).";
 
         public static IReadOnlyList<AgentTool> All() => new[]
         {
@@ -39,13 +43,13 @@ namespace DilanCodeVS.Core.Agent
                 ToolKind.Read, AgentTool.SchemaOf("pattern:string!", "path:string", "glob:string", "output_mode:string", "-i:boolean", "head_limit:integer"), GrepAsync),
             new AgentTool("Edit",
                 "Replace old_string with new_string in a file. old_string must appear exactly once (include enough surrounding lines) unless replace_all is true. Read the file first.",
-                ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "old_string:string!", "new_string:string!", "replace_all:boolean"), EditAsync),
+                ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "old_string:string!", "new_string:string!", "replace_all:boolean", ReasonParameter), EditAsync),
             new AgentTool("MultiEdit",
                 "Several Edit replacements in one file, applied in order. edits is a list of {old_string, new_string, replace_all}.",
-                ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "edits:array!"), EditAsync),
+                ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "edits:array!", ReasonParameter), EditAsync),
             new AgentTool("Write",
                 "Create a file or replace all its contents. For an existing file, Read it first and prefer Edit for small changes.",
-                ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "content:string!"), WriteAsync),
+                ToolKind.Edit, AgentTool.SchemaOf("file_path:string!", "content:string!", ReasonParameter), WriteAsync),
             new AgentTool("PowerShell",
                 "Run a Windows PowerShell command in the solution folder and return its output and exit code. Use it for git, dotnet, file operations and scripts. timeout in milliseconds (default 120000, at most 600000). " +
                 "run_in_background starts a long command (a server, a watcher) and returns at once; read its output with TaskOutput and stop it with TaskStop.",
@@ -70,11 +74,38 @@ namespace DilanCodeVS.Core.Agent
                     readOnly ? ToolKind.Read : ToolKind.Execute, (JObject)definition["inputSchema"],
                     async (input, context, ct) =>
                     {
+                        // A file given relative or in the wrong folder: the file of the solution with that name, as Read does.
+                        var note = RepairFilePath(input, context);
                         var result = await server.CallAsync(name, input, ct).ConfigureAwait(false);
                         var text = string.Join("\n", (result["content"] as JArray ?? new JArray()).Select(c => (string)c["text"]));
-                        return new ToolResult(Shorten(text), (bool?)result["isError"] == true);
+                        return new ToolResult(note + Shorten(text), (bool?)result["isError"] == true);
                     });
             }
+        }
+
+        /// <summary>
+        /// The filePath of a Visual Studio tool that does not exist as given (relative to the solution folder, or in
+        /// another folder): replaced by the one file of the solution it means, with a note; left as it is otherwise.
+        /// </summary>
+        public static string RepairFilePath(JObject input, ToolContext context)
+        {
+            if (input == null || context == null) return "";
+            foreach (var key in new[] { "filePath", "file_path" })
+            {
+                var value = (string)input[key];
+                if (string.IsNullOrWhiteSpace(value)) continue;
+                string full;
+                try { full = Resolve(context, value); }
+                catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { continue; }
+                if (File.Exists(full)) { input[key] = full; continue; }
+                var candidates = context.SolutionOrNull()?.ByName(value) ?? new List<string>();
+                if (candidates.Count == 0) candidates = FindByName(context, value);
+                var chosen = Unique(candidates, value);
+                if (chosen == null) continue;
+                input[key] = chosen;
+                return $"(Not found where asked; used {chosen})\n";
+            }
+            return "";
         }
 
         // ---------- paths ----------
@@ -102,12 +133,19 @@ namespace DilanCodeVS.Core.Agent
             string note = null;
             if (!File.Exists(path))
             {
-                // Small models often get the folder wrong: look for the file by name before failing.
-                var candidates = FindByName(context, (string)input["file_path"]);
-                if (candidates.Count != 1)
+                // Small models often get the folder wrong: look for the file by name before failing, first among the
+                // files of the solution (Solution Explorer knows where they are), then in the folders.
+                var requested = (string)input["file_path"];
+                var candidates = context.SolutionOrNull()?.ByName(requested) ?? new List<string>();
+                if (candidates.Count == 0) candidates = FindByName(context, requested);
+                var chosen = Unique(candidates, requested);
+                if (chosen == null)
                     return Task.FromResult(ToolResult.Error("File not found: " + path +
-                        (candidates.Count > 1 ? "\nFiles with that name:\n" + string.Join("\n", candidates.Take(20)) : " (no file with that name in the solution folder; use Glob or searchCode)")));
-                path = candidates[0];
+                        (candidates.Count > 1
+                            ? "\nFiles with that name (read one of these paths):\n" + string.Join("\n", candidates.Take(20))
+                            : "\nNo file with that name in the solution or in " + string.Join(", ", context.SearchRoots()) +
+                              ". Find it with searchCode (part of the name) or Glob (\"**/*part*\").")));
+                path = chosen;
                 CheckSecret(context, path);
                 note = $"(Not found where asked; this is {path})\n";
             }
@@ -126,13 +164,26 @@ namespace DilanCodeVS.Core.Agent
             return Task.FromResult(new ToolResult(text.ToString()));
         }
 
-        /// <summary>Files with the name of the given path under the working directory (and the folders of the open files), skipping build folders.</summary>
+        /// <summary>
+        /// The one candidate meant: the only one, or the only one whose path ends with the requested relative path
+        /// ("src/math/Calc.h"). Null when there is none or it is ambiguous.
+        /// </summary>
+        public static string Unique(List<string> candidates, string requested)
+        {
+            if (candidates.Count == 1) return candidates[0];
+            if (candidates.Count == 0) return null;
+            var wanted = "\\" + (requested ?? "").Trim().Trim('"').Replace('/', '\\').TrimStart('.', '\\');
+            var ending = candidates.Where(c => c.EndsWith(wanted, StringComparison.OrdinalIgnoreCase)).ToList();
+            return ending.Count == 1 && wanted.Count(ch => ch == '\\') > 1 ? ending[0] : null;
+        }
+
+        /// <summary>Files with the name of the given path under the search roots (working directory, added folders, the solution's source folders), skipping build folders.</summary>
         public static List<string> FindByName(ToolContext context, string requested)
         {
             var name = Path.GetFileName((requested ?? "").Trim().Trim('"').Replace('/', '\\'));
             var found = new List<string>();
             if (string.IsNullOrEmpty(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return found;
-            var roots = new[] { context.WorkingDirectory }.Concat(context.AdditionalDirectories ?? new List<string>()).Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
+            var roots = context.SearchRoots();
             foreach (var root in roots)
             {
                 var pending = new Stack<string>();
@@ -169,8 +220,20 @@ namespace DilanCodeVS.Core.Agent
         {
             var path = string.IsNullOrWhiteSpace((string)input["path"]) ? context.WorkingDirectory : Resolve(context, (string)input["path"]);
             if (File.Exists(path)) return Task.FromResult(ToolResult.Error("That is a file. Read it with Read."));
-            if (!Directory.Exists(path)) return Task.FromResult(ToolResult.Error("Folder not found: " + path));
-            var text = new StringBuilder(path.TrimEnd('\\') + "\\\n");
+            string note = null;
+            if (!Directory.Exists(path))
+            {
+                // The folder by its name in the search roots and among the folders of the solution's files.
+                var folders = FoldersNamed(context, (string)input["path"]);
+                var chosen = PickFolder(context, folders, (string)input["path"]);
+                if (chosen == null)
+                    return Task.FromResult(ToolResult.Error("Folder not found: " + path +
+                        (folders.Count > 1 ? "\nFolders with that name:\n" + string.Join("\n", folders.Take(20))
+                            : "\nThe solution's files are under: " + string.Join(", ", context.SearchRoots()) + ". List one of them, or use searchCode or Glob.")));
+                note = $"(Not found where asked; this is {chosen})\n";
+                path = chosen;
+            }
+            var text = new StringBuilder(note + path.TrimEnd('\\') + "\\\n");
             var skipped = new List<string>();
             foreach (var folder in Directory.EnumerateDirectories(path).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
             {
@@ -189,18 +252,107 @@ namespace DilanCodeVS.Core.Agent
             return Task.FromResult(new ToolResult(text.ToString()));
         }
 
+        /// <summary>
+        /// The folder meant among several with that name: the one, or the only one that holds source files of the
+        /// solution (CMake mirrors the source folders in the build folder with only project files in them).
+        /// </summary>
+        public static string PickFolder(ToolContext context, List<string> folders, string requested)
+        {
+            var unique = Unique(folders, requested);
+            if (unique != null || folders.Count < 2) return unique;
+            var index = context.SolutionOrNull();
+            if (index == null) return null;
+            var sources = new HashSet<string>(index.Files.Where(f => !f.EndsWith("proj", StringComparison.OrdinalIgnoreCase) && !f.EndsWith(".filters", StringComparison.OrdinalIgnoreCase))
+                .Select(Path.GetDirectoryName), StringComparer.OrdinalIgnoreCase);
+            var withSources = folders.Where(f => sources.Any(s => (s + "\\").StartsWith(f.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
+            return withSources.Count == 1 ? withSources[0] : null;
+        }
+
+        /// <summary>Folders with the last name of the given path: the folders of the solution's files, then the search roots (a few levels down).</summary>
+        public static List<string> FoldersNamed(ToolContext context, string requested)
+        {
+            var name = Path.GetFileName((requested ?? "").Trim().Trim('"').Replace('/', '\\').TrimEnd('\\'));
+            var found = new List<string>();
+            if (string.IsNullOrEmpty(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return found;
+            var index = context.SolutionOrNull();
+            if (index != null)
+                foreach (var folder in index.Files.Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase))
+                    for (var f = folder; !string.IsNullOrEmpty(f); f = Path.GetDirectoryName(f))
+                        if (string.Equals(Path.GetFileName(f), name, StringComparison.OrdinalIgnoreCase)) { found.Add(f); break; }
+            foreach (var root in context.SearchRoots())
+            {
+                var pending = new Queue<(string Folder, int Depth)>();
+                pending.Enqueue((root, 0));
+                var visited = 0;
+                while (pending.Count > 0 && visited++ < 5000)
+                {
+                    var (folder, depth) = pending.Dequeue();
+                    if (string.Equals(Path.GetFileName(folder), name, StringComparison.OrdinalIgnoreCase)) found.Add(folder);
+                    if (depth >= 6) continue;
+                    try
+                    {
+                        foreach (var child in Directory.EnumerateDirectories(folder))
+                            if (!SkippedFolders.Contains(Path.GetFileName(child))) pending.Enqueue((child, depth + 1));
+                    }
+                    catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException) { }
+                }
+            }
+            var wanted = (requested ?? "").Replace('/', '\\').TrimEnd('\\').ToLowerInvariant();
+            return found.Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(f => CommonSuffix(f.ToLowerInvariant(), wanted)).ThenBy(f => f.Length).ToList();
+        }
+
         private static string Size(long bytes) => bytes < 1024 ? bytes + " B" : bytes < 1024 * 1024 ? (bytes / 1024) + " KB" : (bytes / (1024 * 1024)) + " MB";
 
         // ---------- Glob ----------
 
         private static Task<ToolResult> GlobAsync(JObject input, ToolContext context, CancellationToken ct)
         {
-            var root = string.IsNullOrWhiteSpace((string)input["path"]) ? context.WorkingDirectory : Resolve(context, (string)input["path"]);
-            if (!Directory.Exists(root)) return Task.FromResult(ToolResult.Error("Folder not found: " + root));
-            var regex = GlobRegex((string)input["pattern"]);
-            var matches = Files(root, ct).Where(f => regex.IsMatch(Relative(root, f)))
-                .Select(f => new FileInfo(f)).OrderByDescending(f => f.LastWriteTimeUtc).Take(300).Select(f => f.FullName).ToList();
-            return Task.FromResult(new ToolResult(matches.Count == 0 ? "No files found." : string.Join("\n", matches)));
+            var (roots, note) = RootsFor(context, (string)input["path"]);
+            var pattern = (string)input["pattern"];
+            var matches = GlobIn(context, roots, GlobRegex(pattern), ct);
+            // A folder part that does not exist ("src/Shop/**/*.cpp" where the files are elsewhere): the file part anywhere.
+            var namePart = (pattern ?? "").Replace('\\', '/').Split('/').Last();
+            if (matches.Count == 0 && (pattern ?? "").Replace('\\', '/').Contains("/") && namePart.Length > 0 && namePart != "**" && namePart != "*")
+            {
+                matches = GlobIn(context, roots, GlobRegex(namePart), ct);
+                if (matches.Count > 0) note += $"(Nothing matched \"{pattern}\"; these match \"{namePart}\" in any folder)\n";
+            }
+            if (matches.Count == 0)
+                return Task.FromResult(new ToolResult(note + "No files found in " + string.Join(", ", roots) +
+                    ". The pattern matches paths relative to those folders (\"**/name*\" matches a name in any folder); searchCode finds files and code by part of the name."));
+            return Task.FromResult(new ToolResult(note + string.Join("\n", matches)));
+        }
+
+        /// <summary>The files under the roots, and the solution's files, that match: newest first, at most 300.</summary>
+        private static List<string> GlobIn(ToolContext context, List<string> roots, Regex regex, CancellationToken ct)
+        {
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var root in roots)
+                foreach (var file in Files(root, ct))
+                    if (regex.IsMatch(Relative(root, file))) found.Add(file);
+            var index = context.SolutionOrNull();
+            if (index != null)
+            {
+                var all = roots.Select(r => r.TrimEnd('\\') + "\\").ToList();
+                foreach (var file in index.Matching(regex, roots))
+                    if (all.Count == 0 || all.Any(r => file.StartsWith(r, StringComparison.OrdinalIgnoreCase)) || roots.Count > 1) found.Add(file);
+            }
+            return found.Select(f => new FileInfo(f)).OrderByDescending(f => f.LastWriteTimeUtc).Take(300).Select(f => f.FullName).ToList();
+        }
+
+        /// <summary>
+        /// The folders to search: the given path, or every search root (working directory, the solution's source
+        /// folders). A path that does not exist is looked up by name, or else every root is searched, with a note.
+        /// </summary>
+        private static (List<string> Roots, string Note) RootsFor(ToolContext context, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return (context.SearchRoots(), "");
+            var full = Resolve(context, path);
+            if (Directory.Exists(full)) return (new List<string> { full }, "");
+            var named = PickFolder(context, FoldersNamed(context, path), path);
+            if (named != null) return (new List<string> { named }, $"(Folder {full} does not exist; searched {named})\n");
+            var roots = context.SearchRoots();
+            return (roots, $"(Folder {full} does not exist; searched {string.Join(", ", roots)})\n");
         }
 
         /// <summary>** is any number of folders, * anything but a separator, ? one character. Without a folder part, matches the name anywhere.</summary>
@@ -274,18 +426,38 @@ namespace DilanCodeVS.Core.Agent
                 regex = new Regex((string)input["pattern"] ?? "", (bool?)input["-i"] == true ? RegexOptions.IgnoreCase : RegexOptions.None, TimeSpan.FromSeconds(2));
             }
             catch (ArgumentException ex) { return Task.FromResult(ToolResult.Error("Invalid regular expression: " + ex.Message)); }
-            var path = string.IsNullOrWhiteSpace((string)input["path"]) ? context.WorkingDirectory : Resolve(context, (string)input["path"]);
             var mode = (string)input["output_mode"] ?? "files_with_matches";
             var limit = (int?)input["head_limit"] ?? 200;
             var filter = string.IsNullOrWhiteSpace((string)input["glob"]) ? null : GlobRegex((string)input["glob"]);
-            var files = File.Exists(path) ? new[] { path } : Directory.Exists(path) ? Files(path, ct) : null;
-            if (files == null) return Task.FromResult(ToolResult.Error("Not found: " + path));
+            var requested = (string)input["path"];
+            var note = "";
+            // (file, the folder its relative path for the glob filter starts from)
+            IEnumerable<(string File, string Root)> files;
+            var single = string.IsNullOrWhiteSpace(requested) ? null : Resolve(context, requested);
+            if (single != null && !File.Exists(single) && !Directory.Exists(single) && Path.HasExtension(single))
+            {
+                // A file in the wrong folder: the file of the solution with that name.
+                var candidates = context.SolutionOrNull()?.ByName(requested) ?? new List<string>();
+                if (candidates.Count == 0) candidates = FindByName(context, requested);
+                var chosen = Unique(candidates, requested);
+                if (chosen == null)
+                    return Task.FromResult(ToolResult.Error("Not found: " + single + (candidates.Count > 1 ? "\nFiles with that name:\n" + string.Join("\n", candidates.Take(20)) : "")));
+                note = $"(Not found where asked; searched {chosen})\n";
+                single = chosen;
+            }
+            if (single != null && File.Exists(single)) files = new[] { (single, Path.GetDirectoryName(single)) };
+            else
+            {
+                var (roots, rootsNote) = RootsFor(context, requested);
+                note += rootsNote;
+                files = FilesWithSolution(context, roots, ct);
+            }
 
             var output = new List<string>();
-            foreach (var file in files)
+            foreach (var (file, root) in files)
             {
                 if (output.Count >= limit) break;
-                if (filter != null && !filter.IsMatch(Relative(Directory.Exists(path) ? path : Path.GetDirectoryName(path), file))) continue;
+                if (filter != null && !filter.IsMatch(Relative(root, file)) && !filter.IsMatch(Path.GetFileName(file))) continue;
                 if (context.ProtectSecrets && Safety.IsSecret(file)) continue;
                 string[] lines;
                 try
@@ -312,7 +484,23 @@ namespace DilanCodeVS.Core.Agent
                 if (mode == "files_with_matches") output.Add(file);
                 else if (mode == "count") output.Add($"{file}:{hits}");
             }
-            return Task.FromResult(new ToolResult(output.Count == 0 ? "No matches." : Shorten(string.Join("\n", output))));
+            return Task.FromResult(new ToolResult(note + (output.Count == 0
+                ? "No matches" + (single != null && File.Exists(single) ? " in " + single : " in " + string.Join(", ", context.SearchRoots())) +
+                  ". Try a shorter or case-insensitive pattern (-i), without glob, or searchCode for names."
+                : Shorten(string.Join("\n", output)))));
+        }
+
+        /// <summary>The files under the roots and then the solution's files elsewhere, each once, with the folder its relative path starts from.</summary>
+        private static IEnumerable<(string File, string Root)> FilesWithSolution(ToolContext context, List<string> roots, CancellationToken ct)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var root in roots)
+                foreach (var file in Files(root, ct))
+                    if (seen.Add(file)) yield return (file, root);
+            // Only when searching everywhere: a given folder means that folder.
+            if (roots.Count > 1 || roots.Count == 1 && string.Equals(roots[0].TrimEnd('\\'), context.WorkingDirectory?.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                foreach (var file in context.SolutionOrNull()?.Files ?? new string[0])
+                    if (seen.Add(file)) yield return (file, Path.GetDirectoryName(file));
         }
 
         private static bool IsBinary(string file)
@@ -332,9 +520,22 @@ namespace DilanCodeVS.Core.Agent
         {
             var path = Resolve(context, (string)input["file_path"]);
             if (!File.Exists(path)) return ToolResult.Error("File not found: " + path + ". Use Write to create it.");
-            if (!context.ReadFiles.Contains(path)) return ToolResult.Error("Read the file before editing it.");
+            // Without reading it first, the edit is still safe when old_string is found exactly (the model saw the
+            // text, for example on screen in the IDE state); otherwise it has to read the file.
+            var wasRead = context.ReadFiles.Contains(path);
             var original = File.ReadAllText(path);
+            input = (JObject)input.DeepClone();
+            var repaired = new List<string>();
             var edits = input["edits"] as JArray ?? new JArray(input);
+            foreach (var edit in edits.OfType<JObject>())
+            {
+                var fix = EditRepair.Fix(original, (string)edit["old_string"], (string)edit["new_string"]);
+                if (fix == null) continue;
+                edit["old_string"] = fix.Value.Old;
+                edit["new_string"] = fix.Value.New;
+                repaired.Add(fix.Value.Note);
+            }
+            if (input["edits"] == null && edits.Count == 1) input = (JObject)edits[0];
             foreach (var edit in edits)
             {
                 var old = (string)edit["old_string"] ?? "";
@@ -346,10 +547,16 @@ namespace DilanCodeVS.Core.Agent
             var normalized = (JObject)input.DeepClone();
             normalized["file_path"] = path;
             var preview = EditPreview.TryCreate(input["edits"] != null ? "MultiEdit" : "Edit", normalized);
-            if (preview == null) return ToolResult.Error("old_string was not found in the file. Read it again and copy the text exactly, including indentation.");
+            if (preview == null)
+                return ToolResult.Error(wasRead
+                    ? "old_string was not found in the file. Read it again and copy the text exactly, including indentation."
+                    : "old_string was not found in the file. Read the file first and copy the text exactly, including indentation.");
             await WriteFileAsync(context, path, preview.Proposed).ConfigureAwait(false);
+            context.ReadFiles.Add(path);
             var (added, removed) = LineDiff.Count(original, preview.Proposed);
-            return new ToolResult($"Edited {path} (+{added} -{removed}).");
+            // Telling it what was repaired helps the model copy exactly next time.
+            var repairNote = repaired.Count > 0 ? " Note: " + string.Join("; ", repaired.Distinct()) + "." : "";
+            return new ToolResult($"Edited {path} (+{added} -{removed}).{repairNote}");
         }
 
         private static int Occurrences(string text, string value)

@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable">
   <Extern href="stdidcmd.h" />
   <Extern href="vsshlids.h" />
@@ -44,6 +44,9 @@
       <Group guid="guidCommands" id="ErrorListGroup" priority="0x0600">
         <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_ERRORLIST" />
       </Group>
+      <Group guid="guidCommands" id="EditorMainSubGroup" priority="0x0050">
+        <Parent guid="guidCommands" id="EditorMenu" />
+      </Group>
       <Group guid="guidCommands" id="EditorSubGroup" priority="0x0100">
         <Parent guid="guidCommands" id="EditorMenu" />
       </Group>
@@ -85,7 +88,7 @@
       <Button guid="guidCommands" id="BuildAndFix" priority="0x0100" type="Button">
         <Parent guid="guidCommands" id="ActionsGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Build and Fix Errors</ButtonText><CommandName>Dilan.BuildAndFix</CommandName></Strings>
+        <Strings><ButtonText>Build and Fix Errors</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="Debugging" priority="0x0101" type="Button">
         <Parent guid="guidCommands" id="ActionsGroup" />
@@ -117,25 +120,15 @@
         <Icon guid="guidImages" id="dilanIcon" />
         <Strings><ButtonText>Write Commit Message</ButtonText></Strings>
       </Button>
-      <Button guid="guidCommands" id="CommitToClipboard" priority="0x0102" type="Button">
-        <Parent guid="guidCommands" id="GitTestGroup" />
-        <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Commit Message to Clipboard</ButtonText></Strings>
-      </Button>
       <Button guid="guidCommands" id="Review" priority="0x0103" type="Button">
         <Parent guid="guidCommands" id="GitTestGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
         <Strings><ButtonText>Review Changes</ButtonText></Strings>
       </Button>
-      <Button guid="guidCommands" id="ReviewFindings" priority="0x0104" type="Button">
-        <Parent guid="guidCommands" id="GitTestGroup" />
-        <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Review Changes into Error List</ButtonText></Strings>
-      </Button>
       <Button guid="guidCommands" id="Settings" priority="0x0100" type="Button">
         <Parent guid="guidCommands" id="SettingsGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Settings…</ButtonText><CommandName>Dilan.Settings</CommandName></Strings>
+        <Strings><ButtonText>Settings…</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="About" priority="0x0101" type="Button">
         <Parent guid="guidCommands" id="SettingsGroup" />
@@ -145,32 +138,30 @@
 
       <!-- Code editor context menu -->
       <Button guid="guidCommands" id="Mention" priority="0x0100" type="Button">
-        <Parent guid="guidCommands" id="EditorGroup" />
+        <Parent guid="guidCommands" id="EditorMainSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Dilan: Add Selection to Chat</ButtonText></Strings>
+        <Strings><ButtonText>Add to Chat</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="Explain" priority="0x0101" type="Button">
-        <Parent guid="guidCommands" id="EditorGroup" />
+        <Parent guid="guidCommands" id="EditorMainSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Dilan: Explain</ButtonText></Strings>
+        <Strings><ButtonText>Explain</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="Fix" priority="0x0102" type="Button">
-        <Parent guid="guidCommands" id="EditorGroup" />
+        <Parent guid="guidCommands" id="EditorMainSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Dilan: Fix</ButtonText></Strings>
+        <Strings><ButtonText>Find and Fix Bugs</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="Tests" priority="0x0103" type="Button">
-        <Parent guid="guidCommands" id="EditorGroup" />
+        <Parent guid="guidCommands" id="EditorMainSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Dilan: Generate Tests</ButtonText></Strings>
+        <Strings><ButtonText>Write Unit Tests</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="Suggest" priority="0x0104" type="Button">
-        <Parent guid="guidCommands" id="EditorGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
         <Strings><ButtonText>Dilan: Suggest Code Here</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="NextEdit" priority="0x0105" type="Button">
-        <Parent guid="guidCommands" id="EditorGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
         <Strings><ButtonText>Dilan: Suggest Next Edit</ButtonText></Strings>
       </Button>
@@ -182,7 +173,7 @@
       <Button guid="guidCommands" id="Document" priority="0x0101" type="Button">
         <Parent guid="guidCommands" id="EditorSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Document</ButtonText></Strings>
+        <Strings><ButtonText>Add Documentation</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="Simplify" priority="0x0102" type="Button">
         <Parent guid="guidCommands" id="EditorSubGroup" />
@@ -192,12 +183,12 @@
       <Button guid="guidCommands" id="ReviewSelection" priority="0x0103" type="Button">
         <Parent guid="guidCommands" id="EditorSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Review Selection</ButtonText></Strings>
+        <Strings><ButtonText>Find Bugs</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="Names" priority="0x0104" type="Button">
         <Parent guid="guidCommands" id="EditorSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Suggest Names</ButtonText></Strings>
+        <Strings><ButtonText>Suggest Better Names</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="Adapt" priority="0x0105" type="Button">
         <Parent guid="guidCommands" id="EditorSubGroup" />
@@ -224,36 +215,47 @@
       <Button guid="guidCommands" id="NodeReview" priority="0x0102" type="Button">
         <Parent guid="guidCommands" id="NodeSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Review</ButtonText></Strings>
+        <Strings><ButtonText>Find Bugs</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="NodeTests" priority="0x0103" type="Button">
         <Parent guid="guidCommands" id="NodeSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Generate Tests</ButtonText></Strings>
+        <Strings><ButtonText>Write Unit Tests</ButtonText></Strings>
       </Button>
 
       <!-- Error List context menu -->
       <Button guid="guidCommands" id="FixError" priority="0x0100" type="Button">
         <Parent guid="guidCommands" id="ErrorListGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Dilan: Fix</ButtonText></Strings>
+        <Strings><ButtonText>Fix with Dilan</ButtonText></Strings>
       </Button>
 
       <!-- Extensions > Dilan > Tests and Git (also added to Test Explorer and Git Changes by NativeMenus) -->
       <Button guid="guidCommands" id="TestExplain" priority="0x0100" type="Button">
         <Parent guid="guidCommands" id="MoreSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Dilan: Explain Failures</ButtonText></Strings>
+        <Strings><ButtonText>Explain Failure with Dilan</ButtonText><CanonicalName>.Dilan.TestExplainFailure</CanonicalName></Strings>
       </Button>
+      <Button guid="guidCommands" id="TestDebug" priority="0x0100" type="Button">
+        <Parent guid="guidCommands" id="MoreSubGroup" />
+        <Icon guid="guidImages" id="dilanIcon" />
+        <Strings><ButtonText>Debug with Dilan</ButtonText><CanonicalName>.Dilan.TestDebug</CanonicalName></Strings>
+      </Button>
+      <Button guid="guidCommands" id="TestProfile" priority="0x0100" type="Button">
+        <Parent guid="guidCommands" id="MoreSubGroup" />
+        <Icon guid="guidImages" id="dilanIcon" />
+        <Strings><ButtonText>Profile with Dilan</ButtonText><CanonicalName>.Dilan.TestProfile</CanonicalName></Strings>
+      </Button>
+      <!-- Explicit names (CanonicalName; VS ignores CommandName): without one these got none, and NativeMenus cannot add a command without a name. -->
       <Button guid="guidCommands" id="TestFix" priority="0x0101" type="Button">
         <Parent guid="guidCommands" id="MoreSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Dilan: Fix Failing Tests</ButtonText></Strings>
+        <Strings><ButtonText>Fix with Dilan</ButtonText><CanonicalName>.Dilan.TestFix</CanonicalName></Strings>
       </Button>
       <Button guid="guidCommands" id="GitReview" priority="0x0102" type="Button">
         <Parent guid="guidCommands" id="MoreSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Dilan: Review</ButtonText></Strings>
+        <Strings><ButtonText>Dilan: Review Changes</ButtonText></Strings>
       </Button>
       <Button guid="guidCommands" id="GitResolve" priority="0x0103" type="Button">
         <Parent guid="guidCommands" id="MoreSubGroup" />
@@ -263,7 +265,7 @@
       <Button guid="guidCommands" id="GitCommit" priority="0x0104" type="Button">
         <Parent guid="guidCommands" id="MoreSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
-        <Strings><ButtonText>Dilan: Commit Message</ButtonText></Strings>
+        <Strings><ButtonText>Dilan: Write Commit Message</ButtonText></Strings>
       </Button>
     </Buttons>
     <Bitmaps>
@@ -346,6 +348,8 @@
       <IDSymbol name="NewWindow" value="0x0124" />
       <IDSymbol name="Settings" value="0x0125" />
       <IDSymbol name="About" value="0x0126" />
+      <IDSymbol name="TestDebug" value="0x0127" />
+      <IDSymbol name="TestProfile" value="0x0128" />
       <IDSymbol name="MoreMenu" value="0x1106" />
       <IDSymbol name="MoreSubGroup" value="0x1107" />
       <IDSymbol name="DilanMenu" value="0x1108" />
@@ -353,6 +357,7 @@
       <IDSymbol name="ActionsGroup" value="0x110A" />
       <IDSymbol name="GitTestGroup" value="0x110B" />
       <IDSymbol name="SettingsGroup" value="0x110C" />
+      <IDSymbol name="EditorMainSubGroup" value="0x110D" />
     </GuidSymbol>
   </Symbols>
 </CommandTable>

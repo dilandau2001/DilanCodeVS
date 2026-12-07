@@ -9,6 +9,7 @@ using DilanCodeVS.Core.Ide;
 using Microsoft.VisualStudio.ComponentModelHost;
 using Microsoft.VisualStudio.Editor;
 using Microsoft.VisualStudio.Imaging;
+using Microsoft;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
@@ -29,6 +30,7 @@ namespace DilanCodeVS
         {
             await package.JoinableTaskFactory.SwitchToMainThreadAsync();
             var components = (IComponentModel)await package.GetServiceAsync(typeof(SComponentModel));
+            Assumes.Present(components);
             var manager = new DiffManager
             {
                 _adapters = components.GetService<IVsEditorAdaptersFactoryService>(),
@@ -36,6 +38,9 @@ namespace DilanCodeVS
                 _infoBars = (IVsInfoBarUIFactory)await package.GetServiceAsync(typeof(SVsInfoBarUIFactory)),
             };
             var shell = (IVsUIShell7)await package.GetServiceAsync(typeof(SVsUIShell));
+            Assumes.Present(manager._differences);
+            Assumes.Present(manager._infoBars);
+            Assumes.Present(shell);
             shell.AdviseWindowFrameEvents(manager);
             return manager;
         }
@@ -67,7 +72,9 @@ namespace DilanCodeVS
             frame.Show();
 
             using (cancellationToken.Register(() => _ = CloseAsync(request.TabName)))
+#pragma warning disable VSTHRD003 // Completed by the info bar or by closing the diff: nothing runs on it.
                 return await pending.Completion.Task;
+#pragma warning restore VSTHRD003
         }
 
         public async Task CloseAsync(string tabName)
