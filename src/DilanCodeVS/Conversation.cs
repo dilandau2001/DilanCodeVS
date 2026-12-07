@@ -64,7 +64,7 @@ namespace DilanCodeVS
             "(when the branch changed both, the documentation comment, the name of the method and the commit message tell the intended " +
             "behaviour: decide once from them and act, do not go back and forth) " +
             "(also the other tests of the class, to catch regressions). Never run the whole test suite unless the user asks: run the tests " +
-            "involved with a filter (a solution can have thousands of tests).\n" +
+            "involved with a filter (a solution can have thousands of tests). " + Core.Prompts.DilanAction.ManyFailingTests + "\n" +
             "More tools are grouped by domain (debugger, code, refactoring, testing, editor, profiling, ui...). They are listed under \"More tools\" " +
             "with their names; call LoadTools with the domain to get their parameters, or call one of them directly if you already know how.";
 
@@ -265,8 +265,11 @@ namespace DilanCodeVS
             session.Exited += (code, stderr) =>
             {
                 if (_session != session) return;
+                var midTurn = Busy;
                 Busy = false;
                 if (code != 0) _post("error", new { text = $"Claude Code exited with code {code}. {stderr}".Trim() });
+                // Without this, a turn whose process ended cleanly but early just stopped, with nothing in the chat.
+                else if (midTurn) _post("error", new { text = ("Claude Code ended in the middle of the turn without an answer. Write \"continue\" to go on from here. " + stderr).Trim() });
                 _post("busy", new { busy = false });
             };
             session.Start();
@@ -304,6 +307,8 @@ namespace DilanCodeVS
                 Tools = tools,
                 // Dozens of tool definitions confuse smaller models: the essential ones first, the rest by domain.
                 ToolCatalog = true,
+                // A turn that ends with the work half done (it summarizes what is left) is sent back to work.
+                CheckDone = true,
                 ProtectSecrets = _package.Options.ProtectSecrets,
                 // The files Solution Explorer knows, also outside the solution folder (sources of a solution generated in a build folder).
                 Solution = AgentTools.Instance == null ? (Func<SolutionIndex>)null : AgentTools.Instance.GetSolutionIndex,

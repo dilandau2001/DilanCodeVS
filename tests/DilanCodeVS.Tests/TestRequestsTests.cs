@@ -96,6 +96,17 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public void Many_failing_tests_are_fixed_a_group_at_a_time_by_subagents()
+        {
+            var many = Enumerable.Range(1, 5).Select(i => new PickedTest { Name = "Shop.Tests.T" + i, Failed = true }).ToList();
+            var few = many.Take(2).ToList();
+
+            Assert.Contains("Task tool", TestRequests.Prompt(TestAction.Fix, many));
+            Assert.DoesNotContain("Task tool", TestRequests.Prompt(TestAction.Fix, few));
+            Assert.Contains("Task tool", DilanAction.FixFailingTests.Prompt());
+        }
+
+        [Fact]
         public void No_test_means_no_request()
         {
             Assert.Null(TestRequests.Prompt(TestAction.Fix, new List<PickedTest>()));

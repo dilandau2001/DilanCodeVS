@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -15,7 +15,22 @@ namespace DilanCodeVS.Core.Cli
     {
         /// <summary>"Suite.Test|Other" as a --gtest_filter value ("*Suite.Test*:*Other*"); null runs every test.</summary>
         public static string Filter(IReadOnlyCollection<string> names) =>
-            names == null || names.Count == 0 ? null : string.Join(":", names.Select(n => n.Contains("*") ? n : "*" + n.Replace("::", ".") + "*"));
+            names == null || names.Count == 0 ? null : string.Join(":", names.Select(n => n.Contains("*") ? n : "*" + Name(n) + "*"));
+
+        /// <summary>
+        /// A test name as Google Test filters it: "Suite::Name" → "Suite.Name", and the class it generates, as the call stack shows it
+        /// ("Suite_Name_Test::TestBody"), with ? for its underscores, since a suite or a test may have some of its own.
+        /// </summary>
+        private static string Name(string name)
+        {
+            var generated = Regex.Match(name.Trim(), @"^(?:.*::)?(\w+?)_Test(?:::TestBody(?:\(\))?)?$");
+            if (generated.Success && generated.Groups[1].Value.Contains("_")) return generated.Groups[1].Value.Replace('_', '?');
+            return name.Replace("::", ".");
+        }
+
+        /// <summary>Whether a test executable's output says it ran no test (the filter matched none).</summary>
+        public static bool RanNothing(string output) =>
+            output != null && Regex.IsMatch(output, @"Running 0 tests? from|0 tests? from 0 test (suites|cases) ran");
 
         // "C:\src\calc_test.cpp:12" or "C:\src\calc_test.cpp(12)" at the start of a failure message.
         private static readonly Regex Place = new Regex(@"(?<file>(?:[A-Za-z]:[\\/]|\\\\|/)[^\r\n:*?""<>|]+?\.\w{1,5})(?::(?<line>\d+)|\((?<line>\d+)\))", RegexOptions.Compiled);

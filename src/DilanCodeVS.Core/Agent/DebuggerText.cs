@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -20,6 +20,246 @@ namespace DilanCodeVS.Core.Agent
 
         /// <summary>The lines of the Debug pane without module loads and thread exits.</summary>
         public static IEnumerable<string> WithoutNoise(IEnumerable<string> lines) => lines.Where(l => !IsNoise(l));
+
+        // "x = 5", "a.b += 1", "i++", "--n", "x <<= 2": an assignment outside strings and characters. "==", "<=", ">=", "!=" and "=>" are not.
+        private static readonly Regex Assignment = new Regex(
+            @"(\+\+|--)|(?<![=!<>])(<<|>>|[-+*/%&|^]|\?\?)?=(?![=>])",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly Regex Literals = new Regex(@"""(?:[^""\\]|\\.)*""|'(?:[^'\\]|\\.)*'", RegexOptions.Compiled);
+
+        /// <summary>Whether an expression to evaluate changes the program (an assignment or ++/--) rather than reading a value.</summary>
+        public static bool IsAssignment(string expression) =>
+            !string.IsNullOrEmpty(expression) && Assignment.IsMatch(Literals.Replace(expression, "\"\""));
+
+        private static readonly Regex Index = new Regex(@"^\[\d+\]$", RegexOptions.Compiled);
+        private static readonly Regex CharType = new Regex(@"^(const )?(unsigned )?(char|wchar_t|char8_t|char16_t|char32_t)$", RegexOptions.Compiled);
+        private static readonly Regex CharValue = new Regex(@"'((?:[^'\\]|\\.)*)'$", RegexOptions.Compiled);
+
+        /// <summary>
+        /// The text of a string as the debugger expands it (its elements [0], [1]… are characters, as std::string,
+        /// std::wstring and char arrays are expanded): automation gives "{...}" for their value, where the Watch window shows the text.
+        /// Null when the members are not the characters of a text.
+        /// </summary>
+        public static string TextOf(IReadOnlyList<(string Name, string Type, string Value)> members, string type)
+        {
+            var chars = members.Where(m => Index.IsMatch(m.Name ?? "")).ToList();
+            if (chars.Count == 0)
+            {
+                // An empty std::string has no elements, only its size.
+                var size = members.FirstOrDefault(m => m.Name == "[size]");
+                return (type ?? "").Contains("string") && size.Value == "0" ? "" : null;
+            }
+            if (!chars.All(m => CharType.IsMatch((m.Type ?? "").Trim()))) return null;
+            var text = new System.Text.StringBuilder();
+            foreach (var c in chars)
+            {
+                var match = CharValue.Match(c.Value ?? "");
+                if (!match.Success) return null;
+                var ch = match.Groups[1].Value;
+                if (ch == "\\0") break;
+                text.Append(ch.Length > 1 && ch[0] == '\\' ? Unescape(ch) : ch);
+            }
+            return text.ToString();
+        }
+
+        /// <summary>
+        /// A type name the model can read: the template arguments inside the first level are left out
+        /// ("std::map&lt;std::string,nlohmann::basic_json&lt;…&gt;,…&gt;"); a json type alone was more than a thousand characters.
+        /// </summary>
+        public static string ShortType(string type, int max = 160)
+        {
+            if (string.IsNullOrEmpty(type) || type.Length <= 60) return type;
+            var text = new System.Text.StringBuilder();
+            var depth = 0;
+            var args = 0;
+            var shown = new Stack<bool>();
+            foreach (var c in type)
+            {
+                if (c == '<')
+                {
+                    depth++;
+                    if (depth == 1) args = 0;
+                    var show = depth == 1 || (depth == 2 && args < 2);
+                    shown.Push(show);
+                    if (show) text.Append(depth == 2 ? "<…" : "<");
+                    continue;
+                }
+                if (c == '>') { if (shown.Count > 0 && shown.Pop()) text.Append(c); depth--; continue; }
+                if (depth == 1 && c == ',') { args++; if (args == 2) text.Append(",…"); if (args >= 2) continue; }
+                if (depth >= 2 || (depth == 1 && args >= 2)) continue;
+                text.Append(c);
+            }
+            var shorter = Regex.Replace(text.ToString(), @"::json_abi[\w]*::", "::");
+            return shorter.Length > max ? shorter.Substring(0, max) + "…" : shorter;
+        }
+
+        /// <summary>
+        /// Whether a value could be the tag of a tagged union: an enum value shown by its name ("object", "array"),
+        /// not a number, a text, a boolean or a structure.
+        /// </summary>
+        public static bool LooksLikeTag(string value) =>
+            !string.IsNullOrEmpty(value) && value.Length <= 40 && Regex.IsMatch(value, @"^[A-Za-z_]\w*$") &&
+            value != "true" && value != "false" && value != "null" && value != "nullptr" && value != "NULL";
+
+        private static readonly Regex CharPointer = new Regex(
+            @"^\s*((?:const\s+|volatile\s+)*(?:unsigned\s+|signed\s+)?(?:char|wchar_t|char8_t|char16_t|char32_t)(?:\s+const)?)\s*\*(?:\s*const)?\s*$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        /// <summary>The character type a pointer type points to ("const char *" → "const char"), or null: the debugger shows only its first character.</summary>
+        public static string CharPointerElement(string type)
+        {
+            var m = CharPointer.Match(type ?? "");
+            return m.Success ? Regex.Replace(m.Groups[1].Value.Trim(), @"\s+", " ") : null;
+        }
+
+        /// <summary>
+        /// The class an RTTI type descriptor names (".?AVDog@animals@@" → "animals::Dog", ".?AUDog@?A0x4244ae35@@" → "`anonymous-namespace'::Dog"),
+        /// as the debugger takes it in a cast; null for what is not one or is a template (its name is not easy to write back).
+        /// </summary>
+        public static string ClassFromRtti(string decorated)
+        {
+            var m = Regex.Match(decorated ?? "", @"^\.\?A[UVT](.+)@@$");
+            if (!m.Success || m.Groups[1].Value.Contains("?$")) return null;
+            var parts = m.Groups[1].Value.Split('@');
+            if (parts.Any(string.IsNullOrEmpty)) return null;
+            return string.Join("::", parts.Reverse().Select(part => part.StartsWith("?A", StringComparison.Ordinal) ? "`anonymous-namespace'" : part));
+        }
+
+        /// <summary>The address a pointer value starts with ("0x0000027b0aa82aa0 {…}"), or null.</summary>
+        public static string Address(string value)
+        {
+            var m = Regex.Match(value ?? "", @"^\s*(0x[0-9a-fA-F]+)");
+            return m.Success && !Regex.IsMatch(m.Groups[1].Value, "^0x0+$") ? m.Groups[1].Value : null;
+        }
+
+        /// <summary>The class a value's type names, without pointer, reference and const ("const Animal *" → "Animal"), to compare with the real one.</summary>
+        public static string ClassOf(string type) =>
+            Regex.Replace(Regex.Replace(type ?? "", @"[*&]|\bconst\b|\bvolatile\b", ""), @"\s+", "").Replace("`anonymousnamespace'", "`anonymous-namespace'");
+
+        /// <summary>An array of characters ("char[16]", "const wchar_t[8]"), shown as text even at the last level.</summary>
+        public static bool IsCharArray(string type) =>
+            Regex.IsMatch(type ?? "", @"^\s*(const\s+)?(unsigned\s+|signed\s+)?(char|wchar_t|char8_t|char16_t|char32_t)\s*\[\d+\]\s*$");
+
+        /// <summary>The expression that reads the text a character pointer points to, as an array the debugger shows as text.</summary>
+        public static string TextBehind(string expression, string element, int max = 256) => $"*({element}(*)[{max}])({expression})";
+
+        /// <summary>A text as the debugger writes it ("\"abc\"", L"abc", u8"abc") without its quotes; null if it is not one.</summary>
+        public static string Unquote(string value)
+        {
+            var m = Regex.Match(value ?? "", @"^(?:L|u8|u|U)?""(.*)""\s*$", RegexOptions.Singleline);
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        /// <summary>A pointer to data that could be the start of an array: not text, not void, not a function, not a vtable.</summary>
+        public static bool IsDataPointer(string type, string name = null)
+        {
+            if (string.IsNullOrEmpty(type) || name == "__vfptr") return false;
+            var t = type.Trim();
+            return t.EndsWith("*", StringComparison.Ordinal) && t.IndexOf('(') < 0 && CharPointerElement(t) == null &&
+                   !Regex.IsMatch(t, @"^(const\s+)?void\s*\*");
+        }
+
+        /// <summary>Whether a pointer type is void* (the debugger cannot know what it points to).</summary>
+        public static bool IsUntyped(string type) => Regex.IsMatch(type ?? "", @"^\s*(const\s+)?void\s*\*\s*(const\s*)?$");
+
+        /// <summary>A member whose name says it counts the elements of a pointer next to it (count, size, len, length, n, num…).</summary>
+        public static bool IsCountName(string name) =>
+            !string.IsNullOrEmpty(name) && Regex.IsMatch(name, @"(?i:^(m_|_)?(n|num|count|size|len|length|elements|items)$|(count|size|len|length)_?$)|^(m_)?(n|num)[A-Z_]\w*$");
+
+        /// <summary>The number in the value of an integer, or null ("5", "0x0005", "5 '\x5'").</summary>
+        public static long? Count(string type, string value)
+        {
+            if (string.IsNullOrEmpty(type) || type.IndexOf('*') >= 0 || !Regex.IsMatch(type, @"(?i)int|long|short|size_t|__int|unsigned|char")) return null;
+            var m = Regex.Match(value ?? "", @"^\s*(0x[0-9a-fA-F]+|\d+)");
+            if (!m.Success) return null;
+            var text = m.Groups[1].Value;
+            try { return text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? Convert.ToInt64(text.Substring(2), 16) : long.Parse(text); }
+            catch (Exception e) when (e is FormatException || e is OverflowException) { return null; }
+        }
+
+        /// <summary>The expression of a member as the debugger names it ("x", "[3]"), or null when the name is not one (a visualizer's "[ptr]", "[\"key\"]").</summary>
+        public static string Member(string expression, string type, string name)
+        {
+            if (string.IsNullOrEmpty(expression) || string.IsNullOrEmpty(name)) return null;
+            var pointer = (type ?? "").TrimEnd().EndsWith("*", StringComparison.Ordinal);
+            if (Regex.IsMatch(name, @"^[A-Za-z_]\w*$")) return $"({expression}){(pointer ? "->" : ".")}{name}";
+            var index = Regex.Match(name, @"^\[(\d+)\]$");
+            if (index.Success && !pointer) return $"({expression})[{index.Groups[1].Value}]";
+            return null;
+        }
+
+        /// <summary>Members that only show how a container is made (its comparer, its allocator), not what it holds.</summary>
+        public static bool IsPlumbing(string name) =>
+            name == "[Raw View]" || name == "[comparator]" || name == "[allocator]" || name == "[hash_function]" || name == "[key_eq]" || name == "[capacity]";
+
+        /// <summary>A text as the debugger writes it inside quotes ("a\\nb", "\\x2"), with its escapes read.</summary>
+        public static string UnescapeText(string text) =>
+            text == null ? null : Regex.Replace(text, @"\\(x[0-9a-fA-F]{1,4}|.)", m => Unescape(m.Value));
+
+        /// <summary>A character as the debugger writes it ('\n', '\x2', '\0'); what cannot be read stays as written.</summary>
+        private static string Unescape(string ch)
+        {
+            var hex = Regex.Match(ch, @"^\\x([0-9a-fA-F]{1,4})$");
+            if (hex.Success) return ((char)Convert.ToInt32(hex.Groups[1].Value, 16)).ToString();
+            try { return Regex.Unescape(ch); }
+            catch (ArgumentException) { return ch; }
+        }
+
+        // The last step of an expression: a member, a call, an index ("a.b", "a->b", "a.f(x)", "a[0]", "a.at(\"k\")").
+        private static readonly Regex LastStep = new Regex(@"(\s*(\.|->)\s*[\w~]+\s*(\((?:[^()""]|""(?:[^""\\]|\\.)*"")*\))?|\s*\[[^\[\]]*\]|\s*\((?:[^()""]|""(?:[^""\\]|\\.)*"")*\))\s*$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// The shorter expressions an expression is made of, from the longest: "a.at(\"b\").c()" gives "a.at(\"b\")" and "a".
+        /// When the debugger cannot evaluate the whole, the longest part it can evaluate, expanded, usually has the value asked for.
+        /// </summary>
+        /// <summary>
+        /// What to evaluate instead of an expression the debugger could not: its parts from the longest, then the variables of the
+        /// frame it names ("dynamic_cast&lt;Dog*&gt;(animal.get())" → "animal"), so the value it was about comes back anyway.
+        /// </summary>
+        public static IEnumerable<string> Candidates(string expression, IEnumerable<string> variables)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var part in Prefixes(expression))
+                if (seen.Add(part)) yield return part;
+            var known = new HashSet<string>(variables ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+            var text = Literals.Replace(expression ?? "", "\"\"");
+            foreach (Match name in Regex.Matches(text, @"(?<![\w.>:])[A-Za-z_]\w*"))
+                if (known.Contains(name.Value) && seen.Add(name.Value)) yield return name.Value;
+        }
+
+        public static IEnumerable<string> Prefixes(string expression)
+        {
+            var current = (expression ?? "").Trim();
+            for (var i = 0; i < 8; i++)
+            {
+                var match = LastStep.Match(current);
+                if (!match.Success || match.Index == 0) yield break;
+                current = current.Substring(0, match.Index).Trim();
+                if (current.Length == 0) yield break;
+                yield return current;
+            }
+        }
+
+        /// <summary>
+        /// What to do when the debugger could not evaluate an expression, from its error. The debuggers do not evaluate
+        /// everything the language does (C++: no default arguments, no implicit conversions of arguments, no inlined
+        /// functions), and a model that does not know it tries the same call again and again.
+        /// </summary>
+        public static string HintFor(string error)
+        {
+            var e = error ?? "";
+            const string members = "Evaluate the variable itself instead (with depth 2 to 4): its members come back expanded like in the Watch window, " +
+                                   "with the type's visualizer (containers show their elements), without calling any function.";
+            if (Regex.IsMatch(e, @"too few arguments|default argument", RegexOptions.IgnoreCase))
+                return "The debugger does not fill in default arguments: a call must pass every argument. " + members;
+            if (Regex.IsMatch(e, @"implicit (constructor|conversion)|no suitable (constructor|conversion)|no instance of|ambiguous|cannot convert", RegexOptions.IgnoreCase))
+                return "The debugger cannot convert the arguments of a call (for example a string literal to the key type of a template). " + members;
+            if (Regex.IsMatch(e, @"inlin|no address|not available|optimized|side effects|function evaluation|cannot be evaluated", RegexOptions.IgnoreCase))
+                return "The debugger cannot call this function here. " + members;
+            return null;
+        }
 
         /// <summary>
         /// A call stack with the runs of frames of one same file (a test framework, a library) beyond the first two

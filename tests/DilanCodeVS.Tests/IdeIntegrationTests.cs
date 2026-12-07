@@ -161,6 +161,38 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public async Task An_edit_with_the_folder_wrong_edits_the_file_of_that_name()
+        {
+            // As Gemma did from the build folder: src\calc\pricing.cpp relative to buildDebug.
+            var path = Create(@"src\calc\pricing.cpp", "int f(int q) {\n    if (q > 10) return 5;\n    return 0;\n}\n");
+            var build = Directory.CreateDirectory(Path.Combine(_folder, "buildDebug")).FullName;
+            var context = new ToolContext { WorkingDirectory = build, AdditionalDirectories = new List<string> { _folder } };
+            var edit = BuiltinTools.All().Single(t => t.Name == "Edit");
+
+            var result = await edit.RunAsync(new JObject { ["file_path"] = @"src\calc\pricing.cpp", ["old_string"] = "if (q > 10)", ["new_string"] = "if (q >= 10)" }, context, CancellationToken.None);
+
+            Assert.False(result.IsError, result.Text);
+            Assert.Contains("this is " + path, result.Text);
+            Assert.Contains("if (q >= 10)", File.ReadAllText(path));
+        }
+
+        [Fact]
+        public async Task The_same_edit_again_says_it_is_already_done()
+        {
+            var path = Create("pricing.cpp", "int f(int q) {\n    if (q > 10) return 5;\n}\n");
+            var context = new ToolContext { WorkingDirectory = _folder };
+            var edit = BuiltinTools.All().Single(t => t.Name == "Edit");
+            var change = new JObject { ["file_path"] = "pricing.cpp", ["old_string"] = "if (q > 10)", ["new_string"] = "if (q >= 10)" };
+
+            Assert.False((await edit.RunAsync(change, context, CancellationToken.None)).IsError);
+            var again = await edit.RunAsync(change, context, CancellationToken.None);
+
+            Assert.False(again.IsError, again.Text);
+            Assert.StartsWith("Already done", again.Text);
+            Assert.Contains("if (q >= 10)", File.ReadAllText(path));
+        }
+
+        [Fact]
         public async Task An_edit_copied_from_Read_with_its_line_numbers_and_another_indentation_is_repaired_when_unambiguous()
         {
             var path = Create(@"Shop\Checkout.cs", "class C\r\n{\r\n    decimal Pay()\r\n    {\r\n        var vat = Tax.Vat(goods)\r\n        return Loyality.Points(vat);\r\n    }\r\n}\r\n");
@@ -322,17 +354,83 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
-        public async Task A_model_that_only_reads_different_things_is_nudged_and_then_stopped()
+        public async Task Investigating_with_many_different_reads_is_not_stopped()
         {
-            var names = Enumerable.Range(0, 30).Select(i => "read" + i).ToList();
+            // Reading a long file a part at a time and evaluating values in the debugger: each read brings something new.
+            Create("long.txt", string.Join("\n", Enumerable.Range(0, 3000).Select(i => "line " + i)));
+            var names = Enumerable.Range(0, 15).Select(i => "evaluate" + i).ToList();
             var tools = names.Select(n => Ide(n)).ToList();
-            var run = await RunAsync(m => { foreach (var n in names) m.ToolCall("mcp__visualstudio__" + n, new JObject()); m.Text("never"); },
-                "Fix the tests", tools, false);
+            var run = await RunAsync(m =>
+            {
+                for (var i = 0; i < 15; i++) m.ToolCall("Read", new JObject { ["file_path"] = "long.txt", ["offset"] = i * 200 + 1, ["limit"] = 200 });
+                foreach (var n in names) m.ToolCall("mcp__visualstudio__" + n, new JObject());
+                m.Text("found it");
+            }, "Find why the test fails", tools, false);
 
-            Assert.Contains("read in a row", run.Results[RepeatGuard.WanderNudgeAt - 1]);
-            Assert.DoesNotContain("read in a row", run.Results[RepeatGuard.WanderNudgeAt - 2]);
-            Assert.Equal(RepeatGuard.WanderStopAt, run.Results.Count);
-            Assert.Contains("reads in a row without changing anything", (string)run.Result["result"]);
+            Assert.Equal(30, run.Results.Count);
+            Assert.DoesNotContain(run.Results, r => r != null && (r.Contains("read in a row") || r.Contains("Not run")));
+            Assert.Equal("found it", (string)run.Result["result"]);
+        }
+
+        [Fact]
+        public async Task Waiting_on_the_debugger_is_not_going_round_in_circles()
+        {
+            var tools = new[] { Ide("debugState") };
+            var run = await RunAsync(m =>
+            {
+                for (var i = 0; i < RepeatGuard.WanderStopAt + 5; i++) m.ToolCall("mcp__visualstudio__debugState", new JObject());
+                m.Text("paused at the breakpoint");
+            }, "Debug the test", tools, false);
+
+            Assert.Equal("paused at the breakpoint", (string)run.Result["result"]);
+        }
+
+        [Fact]
+        public async Task A_model_that_stops_with_items_left_on_its_to_do_list_is_sent_back_to_work()
+        {
+            var todos = new JArray(
+                new JObject { ["content"] = "Fix the first group", ["status"] = "completed", ["activeForm"] = "Fixing" },
+                new JObject { ["content"] = "Fix the second group", ["status"] = "pending", ["activeForm"] = "Fixing" });
+            var run = await RunAsync(m =>
+            {
+                m.ToolCall("TodoWrite", new JObject { ["todos"] = todos });
+                m.Text("Done the first group. Still to do: the second group.");
+                m.ToolCall("TodoWrite", new JObject { ["todos"] = new JArray(todos.Select(t => { var c = (JObject)t.DeepClone(); c["status"] = "completed"; return c; })) });
+                m.Text("All fixed");
+            }, "Fix all the tests", new AgentTool[0], false);
+
+            Assert.Equal("All fixed", (string)run.Result["result"]);
+            var nudge = run.Model.Requests[2]["messages"].Last()["content"].ToString();
+            Assert.Contains("Fix the second group", nudge);
+        }
+
+        [Fact]
+        public async Task A_model_that_stops_with_items_left_is_sent_back_only_a_few_times()
+        {
+            var todos = new JArray(new JObject { ["content"] = "Fix it", ["status"] = "pending", ["activeForm"] = "Fixing" });
+            var run = await RunAsync(m =>
+            {
+                m.ToolCall("TodoWrite", new JObject { ["todos"] = todos });
+                for (var i = 0; i < 10; i++) m.Text("I cannot");
+            }, "Fix the test", new AgentTool[0], false);
+
+            Assert.Equal("I cannot", (string)run.Result["result"]);
+            Assert.Equal(1 + 1 + NativeAgentSession.MaxTodoNudges, run.Model.Requests.Count);
+        }
+
+        [Fact]
+        public async Task A_model_that_reads_again_what_it_already_read_is_nudged_and_then_stopped()
+        {
+            var names = Enumerable.Range(0, 12).Select(i => "read" + i).ToList();
+            var tools = names.Select(n => Ide(n)).ToList();
+            var run = await RunAsync(m =>
+            {
+                for (var round = 0; round < 12; round++) foreach (var n in names) m.ToolCall("mcp__visualstudio__" + n, new JObject());
+                m.Text("never");
+            }, "Fix the tests", tools, false);
+
+            Assert.Contains(run.Results, r => r != null && r.Contains("read in a row of something you had already read"));
+            Assert.Contains("times in a row things it had already read", (string)run.Result["result"]);
         }
 
         [Fact]
@@ -343,12 +441,11 @@ namespace DilanCodeVS.Tests
             var tools = names.Select(n => Ide(n)).ToList();
             var run = await RunAsync(m =>
             {
-                foreach (var n in names) for (var k = 0; k < RepeatGuard.NudgeAt; k++) m.ToolCall("mcp__visualstudio__" + n, new JObject());
+                for (var round = 0; round < 6; round++) foreach (var n in names) for (var k = 0; k < RepeatGuard.NudgeAt; k++) m.ToolCall("mcp__visualstudio__" + n, new JObject());
                 m.Text("never");
             }, "Fix the build", tools, false);
 
-            Assert.Equal(RepeatGuard.WanderStopAt, run.Results.Count);
-            Assert.Contains("reads in a row without changing anything", (string)run.Result["result"]);
+            Assert.Contains("times in a row things it had already read", (string)run.Result["result"]);
         }
 
         [Fact]
@@ -356,7 +453,7 @@ namespace DilanCodeVS.Tests
         {
             Create("note.txt", "hello");
             var model = new NativeAgentTests.ScriptedModel();
-            for (var i = 0; i < 8; i++) model.ToolCall("Read", new JObject { ["file_path"] = "note.txt" });
+            for (var i = 0; i < 80; i++) model.ToolCall("Read", new JObject { ["file_path"] = "note.txt" });
             model.Text("never reached");
             var home = Directory.CreateDirectory(Path.Combine(_folder, "home")).FullName;
             var session = new NativeAgentSession(new NativeAgentOptions
@@ -385,9 +482,10 @@ namespace DilanCodeVS.Tests
             Assert.Contains("hello", results[0]);
             Assert.Contains("hello", results[1]);
             Assert.StartsWith("Not run: you already called Read", results[2]);
-            Assert.Equal(RepeatGuard.StopAt, results.Count);
+            // Before stopping it is summarized and sent another way, a few times.
+            Assert.Equal(NativeAgentSession.MaxRecoveries, model.Requests.Count(r => r["tools"] != null && r["messages"].Last.ToString().Contains("You were going round in circles")));
             Assert.Contains("Stopped: the model kept calling Read", (string)result["dilan_note"]);
-            Assert.Equal(RepeatGuard.StopAt + 1, model.Requests.Count);   // the last one asks for a summary, without tools
+            Assert.Null(model.Requests.Last()["tools"]);   // the last one asks for a summary, without tools
         }
     }
 }

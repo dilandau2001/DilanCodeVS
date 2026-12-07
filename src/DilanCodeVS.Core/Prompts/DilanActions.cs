@@ -78,8 +78,21 @@ namespace DilanCodeVS.Core.Prompts
         public static readonly DilanAction ExplainFailures = new DilanAction("Explain Failures",
             FindFailing + "Explain why each one fails. Do not change anything.");
 
+        /// <summary>
+        /// Many failing tests in one conversation fill the context with test output until the model stops: they are
+        /// fixed a group at a time, each group by a subagent that starts with a fresh context.
+        /// </summary>
+        public const string ManyFailingTests =
+            "With more than three failing tests, do not fix them all in one long conversation (the output of the tests fills the context): " +
+            "group them by likely cause (the same class, the same message, the same code under test), keep the groups in a to-do list " +
+            "(TodoWrite), and give each group to a subagent with the Task tool. Its prompt names the tests, their failure messages and what to " +
+            "do (find the cause, fix it, run only those tests again with a filter) and asks it to report what it changed and the result. Then " +
+            "mark the group done and go on with the next one. At the end run all of them once more with one filter and say what was fixed and " +
+            "what was not.";
+
         public static readonly DilanAction FixFailingTests = new DilanAction("Fix Failing Tests",
-            FindFailing + "Fix them until they pass, running only those tests again (and, if you changed code other tests use, the tests of those classes).");
+            FindFailing + "Fix them until they pass, running only those tests again (and, if you changed code other tests use, the tests of those classes). " +
+            ManyFailingTests);
 
         // ---------- git ----------
 

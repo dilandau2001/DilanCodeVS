@@ -266,15 +266,13 @@ namespace DilanCodeVS.Tests
         {
             var run = await RunAsync(m =>
             {
-                m.Text(Dithering(LoopDetector.MaxSecondThoughts + 10));
-                m.Text(Dithering(LoopDetector.MaxSecondThoughts + 10));
-                m.Text("never reached");
+                for (var i = 0; i < 40; i++) m.Text(Dithering(LoopDetector.MaxSecondThoughts + 10));
             });
 
             Assert.StartsWith("Stopped: the model kept going round in circles", (string)run.Result["dilan_note"]);   // shown in the chat
-            Assert.Equal(3, run.Model.Requests.Count);                                                                  // and one more, for its summary
-            Assert.Null(run.Model.Requests[2]["tools"]);
-            Assert.Equal("never reached", (string)run.Result["result"]);
+            // Before that, summarized and sent another way a few times.
+            Assert.Equal(NativeAgentSession.MaxRecoveries, run.Model.Requests.Count(r => r["tools"] != null && r["messages"].Last.ToString().Contains("You were going round in circles")));
+            Assert.Null(run.Model.Requests.Last()["tools"]);                                                            // and one more, for its summary
         }
 
         private static System.Collections.Generic.IEnumerable<string> Chunks(string text, int size)

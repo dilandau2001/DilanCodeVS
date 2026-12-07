@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -274,6 +274,12 @@ namespace DilanCodeVS
 
         private async System.Threading.Tasks.Task<JToken> RunTestsAsync(string projectName, string filter, int repeat, CancellationToken ct)
         {
+            var stopped = await EndDebuggingAsync(ct);
+            return WithNote(await RunTestsOnlyAsync(projectName, filter, repeat, ct), stopped);
+        }
+
+        private async System.Threading.Tasks.Task<JToken> RunTestsOnlyAsync(string projectName, string filter, int repeat, CancellationToken ct)
+        {
             var target = await TestTargetAsync(projectName);
             var runs = Math.Max(1, Math.Min(repeat, 100));
             JObject report = null;
@@ -533,6 +539,8 @@ namespace DilanCodeVS
             // It ran to the end: what it wrote (the Google Test output) and what the tracepoints logged.
             var debugOutput = await ReadOutputAsync("Debug", null, 120);
             if (debugOutput.Type == JTokenType.String) state["debugOutput"] = debugOutput;
+            if (debugOutput.Type == JTokenType.String && Core.Cli.GoogleTestReport.RanNothing((string)debugOutput))
+                state["note"] = "No test matched the filter, so no breakpoint was hit. Filter by the test's name as listTests gives it (Google Test: Suite.Name).";
             return state;
         }
 
@@ -627,11 +635,21 @@ namespace DilanCodeVS
 
             // It builds first: wait until the debugger starts, then until it stops or the test ends.
             var limit = DateTime.UtcNow.AddMinutes(3);
+            var retried = false;
             while (true)
             {
                 await System.Threading.Tasks.Task.Delay(500, ct);
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
                 if (_dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) break;
+                // Built fine but nothing started (Test Explorer was still loading the tests): ask once more.
+                if (!retried && DateTime.UtcNow > limit.AddMinutes(-2.5) && _dte.Solution.SolutionBuild.BuildState == vsBuildState.vsBuildStateDone
+                    && _dte.Solution.SolutionBuild.LastBuildInfo == 0)
+                {
+                    retried = true;
+                    await System.Threading.Tasks.TaskScheduler.Default;
+                    _ = explorer.DebugAsync(selected);
+                    continue;
+                }
                 if (DateTime.UtcNow > limit || (_dte.Solution.SolutionBuild.BuildState == vsBuildState.vsBuildStateDone && _dte.Solution.SolutionBuild.LastBuildInfo != 0
                                                && DateTime.UtcNow > limit.AddMinutes(-2.5)))
                     return new JObject { ["mode"] = "notDebugging", ["note"] = "The debugger did not start: check the build (buildSolution)." };
@@ -654,6 +672,8 @@ namespace DilanCodeVS
             state["results"] = results;
             var debugOutput = await ReadOutputAsync("Debug", null, 80);
             if (debugOutput.Type == JTokenType.String) state["debugOutput"] = debugOutput;
+            if (debugOutput.Type == JTokenType.String && Core.Cli.GoogleTestReport.RanNothing((string)debugOutput))
+                state["note"] = "No test matched the filter, so no breakpoint was hit. Filter by the test's name as listTests gives it (Google Test: Suite.Name).";
             return state;
         }
 
@@ -718,6 +738,13 @@ namespace DilanCodeVS
         }
 
         private async System.Threading.Tasks.Task<JToken> DebugTestAsync(string projectName, string filter, int waitSeconds, CancellationToken ct)
+        {
+            // Debugging the test again: the earlier session (still paused) ends first.
+            var stopped = await EndDebuggingAsync(ct);
+            return WithNote(await DebugTestOnlyAsync(projectName, filter, waitSeconds, ct), stopped);
+        }
+
+        private async System.Threading.Tasks.Task<JToken> DebugTestOnlyAsync(string projectName, string filter, int waitSeconds, CancellationToken ct)
         {
             var target = await TestTargetAsync(projectName);
             var inExplorer = await TestExplorerDebugAsync(projectName, filter, waitSeconds, ct);

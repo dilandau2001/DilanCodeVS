@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -166,6 +166,13 @@ namespace DilanCodeVS.Tests
             Assert.Equal(@"   at CalculatorTest.AddsTwoNumbers() in C:\src\tests\calc_test.cpp:line 6", (string)failure["stackTrace"]);
             Assert.Equal("*CalculatorTest.Adds*:*Other*", GoogleTestReport.Filter(new[] { "CalculatorTest.Adds", "Other" }));
             Assert.Null(GoogleTestReport.Filter(new string[0]));
+            // The class Google Test generates, as the call stack names it, filters the test it is.
+            Assert.Equal("*Types?AllKindsOfValues*", GoogleTestReport.Filter(new[] { "Types_AllKindsOfValues_Test" }));
+            Assert.Equal("*Types?AllKindsOfValues*", GoogleTestReport.Filter(new[] { "Types_AllKindsOfValues_Test::TestBody" }));
+            Assert.Equal("*Calc.Adds*", GoogleTestReport.Filter(new[] { "Calc::Adds" }));
+            Assert.Equal("*Load_Test*", GoogleTestReport.Filter(new[] { "Load_Test" }));
+            Assert.True(GoogleTestReport.RanNothing("[==========] Running 0 tests from 0 test suites.\n[==========] 0 tests from 0 test suites ran. (0 ms total)"));
+            Assert.False(GoogleTestReport.RanNothing("[==========] Running 1 test from 1 test suite."));
         }
 
         // ---------- the agent ----------
@@ -251,12 +258,10 @@ namespace DilanCodeVS.Tests
         {
             var turn = await TurnAsync(m =>
             {
-                for (var i = 0; i < RepeatGuard.StopAt; i++) m.ToolCall("Glob", new JObject { ["pattern"] = "**/*.cs" });
-                m.Text("I looked for C# files and there are none; this is a C++ solution.");
+                for (var i = 0; i < 60; i++) m.ToolCall("Glob", new JObject { ["pattern"] = "**/*.cs" });
             });
 
             Assert.Contains("Stopped: the model kept calling Glob", (string)turn.Result["dilan_note"]);
-            Assert.Equal("I looked for C# files and there are none; this is a C++ solution.", (string)turn.Result["result"]);
             Assert.Contains("[Dilan] You were stopped", turn.Model.Requests.Last()["messages"].ToString());
         }
 

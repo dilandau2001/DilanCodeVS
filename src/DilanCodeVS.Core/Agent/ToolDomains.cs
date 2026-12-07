@@ -68,6 +68,46 @@ namespace DilanCodeVS.Core.Agent
             if (toolName != null && toolName.EndsWith("debugTest", StringComparison.Ordinal)) yield return "debugger";
         }
 
+        private const string DebuggerAlternative =
+            "evaluate the variable itself with depth 2 to 4 (its members, without calling functions); read the code that sets the value; " +
+            "or add a temporary line that prints the value (std::cout, printf, Console.WriteLine, Debug.WriteLine), run the test with runTests, read the output and remove the line.";
+
+        private static readonly Dictionary<string, string> Alternatives = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["evaluateExpression"] = DebuggerAlternative,
+            ["debugState"] = DebuggerAlternative,
+            ["debugControl"] = DebuggerAlternative,
+            ["setBreakpoint"] = "check the path and that the line has code (not a blank line or a comment); or, instead of stopping there, add a temporary line that prints the values and run the test with runTests.",
+            ["debugTest"] = "call it again once (Visual Studio may still be loading the tests); build with buildSolution and fix the build errors first; " +
+                            "or, without the debugger, add a temporary line that prints the values and run the test with runTests.",
+            ["debugStart"] = "build with buildSolution and fix the errors first; or run the program with Bash and read its output.",
+            ["runTests"] = "build with buildSolution first; or run the tests with Bash: `dotnet test --filter <name>` for .NET, " +
+                           "or the test executable with `--gtest_filter=<Suite.Name>` (Google Test) or `ctest -R <name>` for C++.",
+            ["listTests"] = "search the test files with Grep (TEST(, [Fact], [Test], [TestMethod]).",
+            ["buildSolution"] = "build with Bash: `dotnet build`, `msbuild <solution>` or `cmake --build <build folder>`.",
+            ["findReferences"] = "search the name with Grep or searchCode over the files.",
+            ["findSymbols"] = "search the declaration with Grep or searchCode.",
+            ["findImplementations"] = "search with Grep for the classes that derive from or implement it.",
+            ["callHierarchy"] = "search the calls with Grep.",
+            ["typeHierarchy"] = "search with Grep for `: TypeName` and read the declarations.",
+            ["quickInfo"] = "read the declaration (findSymbols or Grep, then Read).",
+            ["searchCode"] = "use Grep or Glob.",
+            ["renameSymbol"] = "change every reference with Edit (Grep finds them).",
+            ["Read"] = "check the path with Glob; for a long file read a part with offset and limit.",
+            ["Edit"] = "Read the file again and copy old_string exactly as it is now (spaces and line ends), with enough lines to be unique; or rewrite the file with Write.",
+            ["Grep"] = "try a simpler pattern, or Glob and Read.",
+            ["Bash"] = "read the error, fix the command and run it again, or use the tool of Visual Studio that does the same (buildSolution, runTests).",
+        };
+
+        /// <summary>Another way to get what a tool gives when it fails, even if slower; null if there is none to suggest.</summary>
+        public static string AlternativeTo(string toolName)
+        {
+            if (string.IsNullOrEmpty(toolName)) return null;
+            var ide = "mcp__" + Cli.ClaudeSession.McpServerName + "__";
+            if (toolName.StartsWith(ide, StringComparison.Ordinal)) toolName = toolName.Substring(ide.Length);
+            return Alternatives.TryGetValue(toolName, out var other) ? other : null;
+        }
+
         public static string SummaryOf(string domain) =>
             All.FirstOrDefault(d => d.Name == domain).Summary ??
             (domain != null && domain.StartsWith("mcp:", StringComparison.Ordinal) ? "Tools of the MCP server " + domain.Substring(4) + "." : "");

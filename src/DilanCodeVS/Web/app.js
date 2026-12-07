@@ -240,6 +240,17 @@
     meter.classList.toggle('warn', percent >= 80);
     meter.title = `${tokens(tab.used)} of ${tokens(tab.window)} tokens. Click for the breakdown (/context).` + (tab.limit ? '\n' + tab.limit : '');
   }
+  // What an error result says, or why it ended when it says nothing; and that writing "continue" picks the work up again.
+  function resultError(message) {
+    const known = {
+      error_max_turns: 'Stopped: the turn reached its maximum number of steps.',
+      error_during_execution: 'The turn stopped because of an error.',
+      error_max_budget_usd: 'Stopped: the turn reached its cost limit.',
+    };
+    const text = message.result || (message.errors || []).filter(Boolean).join('\n') || known[message.subtype]
+      || `The turn ended with an error (${message.subtype || 'no details'}).`;
+    return text + ' Write "continue" to go on from here.';
+  }
   function onRateLimit(tab, info) {
     if (!info) return;
     const names = { five_hour: '5-hour limit', seven_day: 'weekly limit', seven_day_opus: 'weekly Opus limit' };
@@ -283,7 +294,10 @@
         if (block.type === 'tool_use') { addTool(tab, block); trackEdit(tab.turn, block); }
         else if (block.type === 'text' && !done) assistantText(tab, block.text);
       }
-      const u = message.message.usage;
+      // A subagent's usage is its own context, not this conversation's.
+      const u = message.parent_tool_use_id ? null : message.message.usage;
+      // The built-in agent says its model's window (a local model has far less than Claude's 200k).
+      if (message.context_window && !message.parent_tool_use_id) tab.window = message.context_window;
       if (u) {
         tab.used = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) || tab.used;
         if (tab === current) showMeter();
@@ -301,7 +315,8 @@
         }
       }
     } else if (message.type === 'result') {
-      if (message.is_error && message.result) append(tab, el('div', 'msg error', message.result));
+      // A turn that ends with an error always says so, also when it brings no text (error_max_turns, error_during_execution).
+      if (message.is_error) append(tab, el('div', 'msg error', resultError(message)));
       else if (message.result && !log.lastElementChild?.textContent) assistantText(tab, message.result);
       // Why Dilan stopped the model (repeating itself, too many steps): always visible.
       if (message.dilan_note) note(tab, message.dilan_note);

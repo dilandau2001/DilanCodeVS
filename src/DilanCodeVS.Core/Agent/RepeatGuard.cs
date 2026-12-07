@@ -16,7 +16,7 @@ namespace DilanCodeVS.Core.Agent
         public const int NudgeAt = 3;
         public const int StopAt = 6;
 
-        /// <summary>Reads in a row (any tools) without an edit, a command or an answer: the model is going round in circles.</summary>
+        /// <summary>Reads in a row of things already read, without an edit, a command or an answer: the model is going round in circles.</summary>
         public const int WanderNudgeAt = 10;
         public const int WanderStopAt = 20;
 
@@ -41,7 +41,7 @@ namespace DilanCodeVS.Core.Agent
         {
             var key = Key(call);
             if (_readsInRow + 1 >= WanderStopAt && IsRead(call, tools))
-                return (null, $"Stopped: the model made {_readsInRow} reads in a row without changing anything or answering. " +
+                return (null, $"Stopped: the model read {_readsInRow} times in a row things it had already read, without changing anything or answering. " +
                               "Try a more concrete request (for example naming the tool to use), or a bigger model.");
             if (_actions.TryGetValue(key, out var action) && action.Count + 1 >= NudgeAt) return Repeated(call, key, action, _actions);
             if (!_calls.TryGetValue(key, out var seen) || seen.Count + 1 < NudgeAt) return (null, null);
@@ -91,12 +91,16 @@ namespace DilanCodeVS.Core.Agent
                 _actions[key] = _actions.TryGetValue(key, out var before) && before.Result == text ? (before.Count + 1, text) : (1, text);
                 return;
             }
-            if (++_readsInRow == WanderNudgeAt && result["content"]?.Type == JTokenType.String)
-                result["content"] = (string)result["content"] +
-                    $"\n\n[Note: this is your {WanderNudgeAt}th read in a row without changing anything. You have enough information: " +
-                    "take the step the user asked for now (run the tool that does it, edit the code, or answer).]";
+            // Waiting for something that runs (its state, its output) is not going round in circles.
             if (Polled.Any(p => ((string)call["name"]).EndsWith(p, StringComparison.Ordinal))) return;
-            _calls[key] = (_calls.TryGetValue(key, out var seen) ? seen.Count + 1 : 1, (string)result["content"]);
+            // Only a read of something already read counts: another part of a long file, another expression in the
+            // debugger or another search is new information, and investigating takes many of them in a row.
+            var again = _calls.TryGetValue(key, out var seen);
+            if (again && ++_readsInRow == WanderNudgeAt && result["content"]?.Type == JTokenType.String)
+                result["content"] = (string)result["content"] +
+                    $"\n\n[Note: this is your {WanderNudgeAt}th read in a row of something you had already read, without changing anything. You have enough information: " +
+                    "take the step the user asked for now (run the tool that does it, edit the code, or answer).]";
+            _calls[key] = (again ? seen.Count + 1 : 1, (string)result["content"]);
         }
     }
 }

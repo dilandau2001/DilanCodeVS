@@ -519,7 +519,22 @@ namespace DilanCodeVS.Core.Agent
         private static async Task<ToolResult> EditAsync(JObject input, ToolContext context, CancellationToken ct)
         {
             var path = Resolve(context, (string)input["file_path"]);
-            if (!File.Exists(path)) return ToolResult.Error("File not found: " + path + ". Use Write to create it.");
+            string found = null;
+            if (!File.Exists(path))
+            {
+                // The folder wrong (relative to the build folder, say): the file of that name, as Read finds it.
+                var requested = (string)input["file_path"];
+                var candidates = context.SolutionOrNull()?.ByName(requested) ?? new List<string>();
+                if (candidates.Count == 0) candidates = FindByName(context, requested);
+                var chosen = Unique(candidates, requested);
+                if (chosen == null)
+                    return ToolResult.Error("File not found: " + path + (candidates.Count > 1
+                        ? ". Files with that name (edit one of these paths):\n" + string.Join("\n", candidates.Take(20))
+                        : ". Find it with Glob or searchCode; to create a new file use Write."));
+                CheckSecret(context, chosen);
+                path = chosen;
+                found = $" (not found where asked; this is {path})";
+            }
             // Without reading it first, the edit is still safe when old_string is found exactly (the model saw the
             // text, for example on screen in the IDE state); otherwise it has to read the file.
             var wasRead = context.ReadFiles.Contains(path);
@@ -548,15 +563,21 @@ namespace DilanCodeVS.Core.Agent
             normalized["file_path"] = path;
             var preview = EditPreview.TryCreate(input["edits"] != null ? "MultiEdit" : "Edit", normalized);
             if (preview == null)
+            {
+                // Already applied (the model makes the same edit again after a result it did not trust): nothing to do.
+                if (edits.OfType<JObject>().All(e => Occurrences(original, (string)e["old_string"] ?? "") == 0 && Occurrences(original, (string)e["new_string"] ?? "") > 0
+                                                      && ((string)e["new_string"] ?? "").Trim().Length > 0))
+                    return new ToolResult($"Already done: {path} already has new_string and no longer has old_string. Go on with the next step (build or run the test).");
                 return ToolResult.Error(wasRead
                     ? "old_string was not found in the file. Read it again and copy the text exactly, including indentation."
                     : "old_string was not found in the file. Read the file first and copy the text exactly, including indentation.");
+            }
             await WriteFileAsync(context, path, preview.Proposed).ConfigureAwait(false);
             context.ReadFiles.Add(path);
             var (added, removed) = LineDiff.Count(original, preview.Proposed);
             // Telling it what was repaired helps the model copy exactly next time.
             var repairNote = repaired.Count > 0 ? " Note: " + string.Join("; ", repaired.Distinct()) + "." : "";
-            return new ToolResult($"Edited {path} (+{added} -{removed}).{repairNote}");
+            return new ToolResult($"Edited {path}{found} (+{added} -{removed}).{repairNote}");
         }
 
         private static int Occurrences(string text, string value)

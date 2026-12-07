@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using DilanCodeVS.Core.Cli;
 using DilanCodeVS.Core.Ide;
 using Microsoft.VisualStudio.PlatformUI;
@@ -58,11 +59,39 @@ namespace DilanCodeVS
             _package.Run(InitializeWebAsync);
         }
 
+        /// <summary>
+        /// The page gets the keys of editing text. WebView2 first offers accelerator keys to the WPF control, which
+        /// passes them on to Visual Studio; Visual Studio has Ctrl+A, Home, End, Page Up/Down and the like bound to its
+        /// commands and keeps them, so they never reached the chat box. Handled again after the control's own handler,
+        /// they go to the page. Alt combinations still belong to Visual Studio (menus, Alt+F4).
+        /// </summary>
+        private void KeepEditingKeys()
+        {
+            // The control does not publish its CoreWebView2Controller; without it, everything works as before.
+            var bridge = typeof(WebView2).GetField("m_webview2Base", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(_web);
+            if (!(bridge?.GetType().GetProperty("CoreWebView2Controller", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+                    ?.GetValue(bridge) is CoreWebView2Controller controller)) return;
+            controller.AcceleratorKeyPressed += (s, e) =>
+            {
+                if (IsEditingKey(e.VirtualKey, Keyboard.Modifiers)) e.Handled = false;
+            };
+        }
+
+        internal static bool IsEditingKey(uint virtualKey, ModifierKeys modifiers)
+        {
+            if ((modifiers & ModifierKeys.Alt) != 0) return false;
+            const uint pageUp = 0x21, down = 0x28, back = 0x08, delete = 0x2E, a = 0x41;
+            if (virtualKey >= pageUp && virtualKey <= down) return true;          // Page Up/Down, End, Home, the arrows
+            if (virtualKey == back || virtualKey == delete) return true;
+            return virtualKey == a && modifiers == ModifierKeys.Control;            // select all
+        }
+
         private async Task InitializeWebAsync()
         {
             var data = DilanCodeVS.Core.Product.DataPath("WebView2");
             var environment = await CoreWebView2Environment.CreateAsync(null, data);
             await _web.EnsureCoreWebView2Async(environment);
+            KeepEditingKeys();
 
             var core = _web.CoreWebView2;
             var folder = Path.Combine(Path.GetDirectoryName(typeof(ChatControl).Assembly.Location), "Web");

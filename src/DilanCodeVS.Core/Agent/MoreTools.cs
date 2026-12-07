@@ -74,8 +74,9 @@ namespace DilanCodeVS.Core.Agent
                 ToolKind.Read, AgentTool.SchemaOf("task_id:string!"), (input, context, ct) =>
                 {
                     if (!context.Background.TryGetValue((string)input["task_id"] ?? "", out var task)) return Task.FromResult(ToolResult.Error("There is no task with that ID."));
-                    task.Cancel?.Invoke();
+                    // Killed first: the process exits at once and its exit would say "failed".
                     task.Finish("killed");
+                    task.Cancel?.Invoke();
                     context.TaskChanged?.Invoke(task, "task_notification");
                     return Task.FromResult(new ToolResult("Stopped " + task.Id + "."));
                 }),

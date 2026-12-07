@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using DilanCodeVS.Core.Cli;
@@ -50,6 +51,11 @@ namespace DilanCodeVS.Core.Agent
         /// LoadTools (debugger, code, testing...). A model starts with a dozen tools instead of fifty.
         /// </summary>
         public bool ToolCatalog { get; set; }
+        /// <summary>
+        /// When the model ends a turn in which it used tools, one short request asks whether what the user asked is done;
+        /// if not, the model is sent back to work with the next step (small models stop to summarize what is still to do).
+        /// </summary>
+        public bool CheckDone { get; set; }
         /// <summary>For tests: answers the model requests instead of the network.</summary>
         public HttpMessageHandler Handler { get; set; }
         public Func<DateTime> Clock { get; set; } = () => DateTime.Now;
@@ -62,7 +68,13 @@ namespace DilanCodeVS.Core.Agent
     /// </summary>
     public sealed class NativeAgentSession : IAgentSession
     {
-        private const int MaxSteps = 100;
+        // Fixing several tests with the debugger and long files easily takes hundreds of steps (the context is summarized on the way).
+        private const int MaxSteps = 400;
+        internal const int MaxTodoNudges = 2;
+        /// <summary>Times a turn in which the model goes round in circles is summarized and sent another way before it is stopped.</summary>
+        internal const int MaxRecoveries = 3;
+        /// <summary>Times the model is sent back to work when it ends a turn without finishing what the user asked.</summary>
+        internal const int MaxDoneChecks = 3;
         private const int MaxSubagentSteps = 50;
         private const string ExitPlanTool = "ExitPlanMode";
         private const string TaskTool = "Task";
@@ -291,6 +303,7 @@ namespace DilanCodeVS.Core.Agent
                 }
                 AddMessage(new JObject { ["role"] = "user", ["content"] = content }, messageId);
                 LoadDomainsNamedIn(text);
+                if (!string.IsNullOrWhiteSpace(text)) lock (_gate) _requests.Add(Cut(text.Trim(), 1500));
 
                 var stopHookActive = false;
                 string stopNote = null;
@@ -298,6 +311,12 @@ namespace DilanCodeVS.Core.Agent
                 var repeats = new RepeatGuard();
                 var loops = 0;
                 var forceTool = false;
+                var todosAtStart = _context.Todos;
+                var todoNudges = 0;
+                var recoveries = 0;
+                var doneChecks = 0;
+                var usedTools = false;
+                var overflowRetried = false;
                 while (steps < MaxSteps)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -315,7 +334,10 @@ namespace DilanCodeVS.Core.Agent
                     // After a loop the model said what to do but did not do it: this time it must call a tool.
                     if (forceTool && request["tools"] is JArray offeredTools && offeredTools.Count > 0) request["tool_choice"] = new JObject { ["type"] = "any" };
                     forceTool = false;
-                    var message = await _client.StreamAsync(request, e =>
+                    JObject message;
+                    try
+                    {
+                    message = await _client.StreamAsync(request, e =>
                     {
                         Emit(new JObject
                         {
@@ -328,6 +350,16 @@ namespace DilanCodeVS.Core.Agent
                         if ((string)e["type"] == "content_block_delta")
                             loop.Add((string)e["delta"]?["text"] ?? (string)e["delta"]?["thinking"]);
                     }, () => loop.Looping, ct).ConfigureAwait(false);
+                    }
+                    catch (ModelException ex) when (!overflowRetried && IsContextOverflow(ex))
+                    {
+                        // The conversation no longer fits the model (the estimate fell short): summarize it and try again, once.
+                        overflowRetried = true;
+                        await CompactIfNeededAsync(false, ct, overflow: true).ConfigureAwait(false);
+                        steps--;
+                        continue;
+                    }
+                    overflowRetried = false;
                     Count(usage, message);
                     WrittenEdits(message, request["tool_choice"] != null);
                     var circling = (string)message["stop_reason"] == "loop";
@@ -346,6 +378,8 @@ namespace DilanCodeVS.Core.Agent
                     {
                         ["type"] = "assistant",
                         ["message"] = message,
+                        // The panel's context meter: this model's window, not Claude's 200k (it summarizes at 75% of it).
+                        ["context_window"] = ContextWindow,
                         ["session_id"] = _sessionId,
                         ["parent_tool_use_id"] = null,
                         ["uuid"] = assistantId,
@@ -362,8 +396,18 @@ namespace DilanCodeVS.Core.Agent
                         // Small models reconsider again and again and never act: stop it and ask for a decision, once.
                         if (++loops >= 2)
                         {
-                            stopNote = "Stopped: the model kept going round in circles (" + loop.Reason + ") without acting. " +
-                                       "Try a more concrete request, or a bigger model.";
+                            var why = "Stopped: the model kept going round in circles (" + loop.Reason + ") without acting. " +
+                                      "Try a more concrete request, or a bigger model.";
+                            if (recoveries < MaxRecoveries)
+                            {
+                                recoveries++;
+                                await RecoverAsync("it kept reconsidering without acting (" + loop.Reason + ")", ct).ConfigureAwait(false);
+                                loops = 0;
+                                repeats = new RepeatGuard();
+                                forceTool = true;
+                                continue;
+                            }
+                            stopNote = why;
                             break;
                         }
                         AddMessage(new JObject
@@ -391,8 +435,39 @@ namespace DilanCodeVS.Core.Agent
                             AddMessage(new JObject { ["role"] = "user", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = "Stop hook: " + (stop.Reason ?? "continue") }) }, Guid.NewGuid().ToString());
                             continue;
                         }
+                        // It wrote a to-do list in this turn and stops with items left (it summarizes what is still to do): back to work.
+                        var pending = PendingTodos(todosAtStart);
+                        if (pending.Count > 0 && todoNudges < MaxTodoNudges)
+                        {
+                            todoNudges++;
+                            AddMessage(new JObject
+                            {
+                                ["role"] = "user",
+                                ["content"] = new JArray(new JObject
+                                {
+                                    ["type"] = "text",
+                                    ["text"] = "[Dilan] Your to-do list still has items that are not done: " + string.Join("; ", pending) +
+                                               ". Do not stop to summarize: continue with the next one now (call the tools). Stop only if you " +
+                                               "need something from the user, and then say what.",
+                                }),
+                            }, Guid.NewGuid().ToString());
+                            continue;
+                        }
+                        // It used tools and stops: ask whether what the user asked is done; if not, back to work with the next step.
+                        if (_options.CheckDone && usedTools && doneChecks < MaxDoneChecks)
+                        {
+                            doneChecks++;
+                            var next = await NotDoneAsync(said, ct).ConfigureAwait(false);
+                            if (next != null)
+                            {
+                                Nudge("[Dilan] What the user asked is not finished yet: " + next + " Continue now (call the tools); if a tool fails, " +
+                                      "get the same in another way. Stop only when it is done, or when you need something only the user can give (then ask for it).");
+                                continue;
+                            }
+                        }
                         break;
                     }
+                    usedTools = true;
 
                     var results = new JArray();
                     string stuck = null;
@@ -421,6 +496,15 @@ namespace DilanCodeVS.Core.Agent
                     AddMessage(new JObject { ["role"] = "user", ["content"] = results }, resultsId);
                     if (stuck != null)
                     {
+                        if (recoveries < MaxRecoveries)
+                        {
+                            // Summarize (what failed stays written down) and send it another way, instead of ending the turn.
+                            recoveries++;
+                            await RecoverAsync(stuck.Replace("Stopped: the model", "it").Replace(" Try rephrasing the request, or a bigger model.", "")
+                                .Replace(" Try a more concrete request (for example naming the tool to use), or a bigger model.", ""), ct).ConfigureAwait(false);
+                            repeats = new RepeatGuard();
+                            continue;
+                        }
                         stopNote = stuck;
                         break;
                     }
@@ -452,6 +536,11 @@ namespace DilanCodeVS.Core.Agent
                     message += "\nThe model's context is too small for the conversation: load the model with a larger context, or set the context and Max output tokens of the provider.";
                 Result(message, true, started, steps, usage);
             }
+            catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is OutOfMemoryException))
+            {
+                // Any other failure (a bug) must not end the turn in silence either.
+                Result("The turn stopped because of an unexpected error: " + ex.Message + " Write \"continue\" to go on from here.", true, started, steps, usage);
+            }
             finally
             {
                 lock (_gate)
@@ -462,13 +551,26 @@ namespace DilanCodeVS.Core.Agent
             }
         }
 
+        /// <summary>The items not done of the to-do list, if the model wrote it in this turn (TodoWrite replaces the list).</summary>
+        private List<string> PendingTodos(JArray atStart) =>
+            ReferenceEquals(_context.Todos, atStart) || _context.Todos == null
+                ? new List<string>()
+                : _context.Todos.OfType<JObject>()
+                    .Where(t => (string)t["status"] != "completed" && (string)t["status"] != "cancelled")
+                    .Select(t => (string)t["content"]).Where(c => !string.IsNullOrEmpty(c)).Take(5).ToList();
+
         private sealed class StopTurnException : Exception
         {
             public StopTurnException(string message) : base(message) { }
         }
 
+        /// <summary>Tokens the server counted for the last request: the estimate from the text falls short with code and JSON.</summary>
+        private int _lastInputTokens;
+
         private void Count(JObject usage, JObject message)
         {
+            var input = (int?)message["usage"]?["input_tokens"] ?? 0;
+            if (input > 0) _lastInputTokens = input;
             foreach (var key in new[] { "input_tokens", "output_tokens" })
             {
                 var value = (int?)message["usage"]?[key] ?? 0;
@@ -528,7 +630,7 @@ namespace DilanCodeVS.Core.Agent
                 ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = summary }),
                 ["stop_reason"] = "end_turn",
             };
-            Emit(new JObject { ["type"] = "assistant", ["message"] = message, ["session_id"] = _sessionId, ["parent_tool_use_id"] = null, ["uuid"] = id });
+            Emit(new JObject { ["type"] = "assistant", ["message"] = message, ["session_id"] = _sessionId, ["parent_tool_use_id"] = null, ["uuid"] = id, ["context_window"] = ContextWindow });
             // The history keeps user and assistant turns alternating.
             if (endsWithAssistant) AddMessage(new JObject { ["role"] = "user", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = ask }) }, Guid.NewGuid().ToString());
             AddMessage(new JObject { ["role"] = "assistant", ["content"] = message["content"] }, id);
@@ -827,15 +929,24 @@ namespace DilanCodeVS.Core.Agent
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             // A time limit of the tool itself, not the user's Stop: the turn goes on with the reason.
-            catch (OperationCanceledException) { return Reply($"{name} did not finish in time and was stopped. Try it with a narrower input, or another tool.", true); }
-            catch (Exception ex) { return Reply(ex.Message, true); }
+            catch (OperationCanceledException) { return Reply($"{name} did not finish in time and was stopped. Try it with a narrower input, or another tool." + Alternative(name), true); }
+            catch (Exception ex) { return Reply(ex.Message + Alternative(name), true); }
 
-            var text = result.Text;
+            // One huge output must not fill the context: its start and end, and how to ask for less.
+            var text = Fit(result.Text, ContextWindow);
+            if (result.IsError) text += Alternative(name);
             var post = await HookAsync("PostToolUse", name, new JObject { ["tool_name"] = name, ["tool_input"] = input, ["tool_response"] = result.Text }, ct).ConfigureAwait(false);
             if (post.Block) text += "\n\nPostToolUse hook: " + (post.Reason ?? "blocked");
             if (post.Context != null) text += "\n\n" + post.Context;
             if (post.Stop) throw new StopTurnException(post.StopReason ?? "A hook stopped the agent.");
             return Reply(text, result.IsError);
+        }
+
+        /// <summary>When a tool fails: another way to get the same, even if slower, so the model does not stop or try the same again.</summary>
+        private static string Alternative(string tool)
+        {
+            var other = ToolDomains.AlternativeTo(tool);
+            return other == null ? "" : "\n\nIf it keeps failing, get the same in another way: " + other;
         }
 
         private bool Allowed(AgentTool tool, JObject input)
@@ -1108,7 +1219,8 @@ namespace DilanCodeVS.Core.Agent
                 case "compact":
                     return (true, await CompactIfNeededAsync(true, ct).ConfigureAwait(false) ? "Conversation summarized." : "There is nothing to summarize yet.");
                 case "context":
-                    var used = EstimateTokens(Request());
+                    // What the server counted in the last request, when it is more than the estimate from the text.
+                    var used = Math.Max(EstimateTokens(Request()), _lastInputTokens);
                     return (true, $"About {used:N0} of {ContextWindow:N0} tokens of context are used ({used * 100 / ContextWindow}%). " +
                                   "The conversation is summarized automatically at 75%; /compact does it now.");
                 case "cost":
@@ -1146,23 +1258,106 @@ namespace DilanCodeVS.Core.Agent
 
         private static int EstimateTokens(JObject request) => request.ToString(Formatting.None).Length / 4;
 
+        private static int Tokens(JObject message) => message.ToString(Formatting.None).Length / 4;
+
+        private static bool IsContextOverflow(ModelException ex) =>
+            ex.Status == 400 && Regex.IsMatch(ex.Message ?? "", @"context|too long|too many tokens|maximum.{0,40}tokens|exceeds", RegexOptions.IgnoreCase);
+
+        private static bool IsNote(string text) =>
+            text.StartsWith("[Dilan]", StringComparison.Ordinal) || text.StartsWith("Stop hook:", StringComparison.Ordinal) ||
+            text.StartsWith("Summary of the earlier part", StringComparison.Ordinal);
+
+        /// <summary>The user's own words in a message (without the notes of Dilan and the summary), or null.</summary>
+        private static string UserWords(JObject message)
+        {
+            if ((string)message["role"] != "user" || !(message["content"] is JArray content)) return null;
+            var words = string.Join("\n", content.OfType<JObject>().Where(b => (string)b["type"] == "text").Select(b => (string)b["text"] ?? "").Where(t => !IsNote(t)));
+            return words.Trim().Length > 0 ? words.Trim() : null;
+        }
+
+        /// <summary>The index of the user message that started the current turn.</summary>
+        private int TurnStart() => _messages.FindLastIndex(m => UserWords(m) != null);
+
+        /// <summary>The last requests of the user (the current one is often just "continue").</summary>
+        private string UserRequests(int max = 3)
+        {
+            lock (_gate)
+            {
+                // A resumed conversation: the requests are those still in it.
+                var requests = _requests.Count > 0 ? _requests : _messages.Select(UserWords).Where(w => w != null).Select(w => Cut(w, 1500)).ToList();
+                return string.Join("\n---\n", requests.Skip(Math.Max(0, requests.Count - max)));
+            }
+        }
+
+        /// <summary>What the user asked in each turn: kept apart, a summary of the conversation must not lose it.</summary>
+        private readonly List<string> _requests = new List<string>();
+
+        /// <summary>Tool results longer than max characters keep their start and end: one huge output must not fill the context.</summary>
+        private static void ShrinkResults(IEnumerable<JObject> messages, int max)
+        {
+            foreach (var message in messages)
+                if (message["content"] is JArray content)
+                    foreach (var block in content.OfType<JObject>().Where(b => (string)b["type"] == "tool_result" && b["content"]?.Type == JTokenType.String))
+                        block["content"] = Fit((string)block["content"], max);
+        }
+
+        private static string Fit(string text, int max)
+        {
+            if (text == null || text.Length <= max || max < 400) return text;
+            var head = max * 2 / 3;
+            var tail = max - head;
+            return text.Substring(0, head) + $"\n[… {text.Length - head - tail:N0} characters left out to fit the context: ask for a narrower part (Read with offset and limit, Grep, a filter) …]\n" +
+                   text.Substring(text.Length - tail);
+        }
+
+        /// <summary>
+        /// Summarizes the conversation when it nears the model's context (and on /compact, when the model server says it
+        /// does not fit, or when the model goes round in circles). Earlier turns are summarized first; when the current
+        /// turn is itself too long (a long investigation), its oldest steps are summarized too and the latest kept as they are,
+        /// with the user's request: the turn goes on instead of filling the context until it fails.
+        /// </summary>
         /// <returns>Whether it summarized.</returns>
-        private async Task<bool> CompactIfNeededAsync(bool force, CancellationToken ct)
+        private async Task<bool> CompactIfNeededAsync(bool force, CancellationToken ct, bool overflow = false, string stuck = null)
         {
             List<JObject> older;
             List<JObject> recent;
-            var request = Request();
+            string request = null;
+            var midTurn = overflow || stuck != null;
+            // Going round in circles: only the last step stays, so the model starts again from a clean summary.
+            var keep = stuck != null ? 0 : ContextWindow * (overflow ? 15 : 30) / 100;
+            var full = Request();
             lock (_gate)
             {
                 if (_messages.Count < 2) return false;
-                if (!force && EstimateTokens(request) < ContextWindow * 3 / 4) return false;
-                // The current turn (from its user message with text) is kept whole; what came before is summarized.
-                var start = _messages.FindLastIndex(m => (string)m["role"] == "user" && ((JArray)m["content"]).Any(b => (string)b["type"] == "text"));
-                if (force || start <= 0) start = force ? _messages.Count : Math.Max(start, 0);
+                var used = Math.Max(EstimateTokens(full), _lastInputTokens);
+                if (!force && !midTurn && used < ContextWindow * 3 / 4) return false;
+                int start;
+                if (force) start = _messages.Count;
+                else
+                {
+                    var turn = TurnStart();
+                    if (!midTurn && turn > 0 && _messages.Skip(turn).Sum(Tokens) <= keep) start = turn;
+                    else
+                    {
+                        // The newest steps that fit in what is kept, cut before an answer of the model (a tool call and its result stay together).
+                        start = -1;
+                        var size = 0;
+                        for (var i = _messages.Count - 1; i >= 1; i--)
+                        {
+                            size += Tokens(_messages[i]);
+                            if ((string)_messages[i]["role"] != "assistant") continue;
+                            if (size <= keep) start = i;
+                            else { if (start < 0) start = i; break; }
+                        }
+                        if (start <= 0) return false;
+                        if (start > turn) request = "";   // the turn's request goes into the summary
+                    }
+                }
                 if (start == 0) return false;
                 older = _messages.Take(start).ToList();
-                recent = _messages.Skip(start).ToList();
+                recent = _messages.Skip(start).Select(m => (JObject)m.DeepClone()).ToList();
             }
+            if (!force) ShrinkResults(recent, Math.Max(2000, keep * 4 / Math.Max(1, recent.Count)));
             await HookAsync("PreCompact", force ? "manual" : "auto", new JObject { ["trigger"] = force ? "manual" : "auto" }, ct).ConfigureAwait(false);
 
             var transcript = new StringBuilder();
@@ -1176,28 +1371,94 @@ namespace DilanCodeVS.Core.Agent
                 }
             var summary = await _client.CompleteAsync(
                 "You summarize a conversation between a user and a coding agent so the agent can continue it. Keep: the user's goals and requests, " +
-                "decisions, files read or changed (with paths), important code facts, errors found and what is still pending. Be concise.",
+                "decisions, files read or changed (with paths), important code facts and values found, errors found, what was tried and what it gave " +
+                "(so nothing is tried again in vain), the current hypothesis, and what is still pending with the next step. Be concise." +
+                (stuck != null ? " The agent was going round in circles (" + stuck + "): list plainly the approaches and tool calls that failed or gave nothing new." : ""),
                 new JArray(new JObject { ["role"] = "user", ["content"] = "Summarize this conversation:\n\n" + Cut(transcript.ToString(), ContextWindow * 2) }),
                 2048, ct).ConfigureAwait(false);
 
+            var text = "Summary of the earlier part of this conversation:\n" + summary.Trim();
+            if (request != null) text += "\n\nWhat the user asked (the last request is the one still to be finished):\n" + UserRequests();
+            var todos = _context.Todos?.OfType<JObject>().Select(t => $"- [{(string)t["status"]}] {(string)t["content"]}").ToList();
+            if (midTurn || request != null)
+                text += (todos != null && todos.Count > 0 ? "\n\nYour to-do list:\n" + string.Join("\n", todos) : "") + "\n\nContinue the task from where it is.";
             lock (_gate)
             {
                 _messages.Clear();
-                var note = new JObject { ["type"] = "text", ["text"] = "Summary of the earlier part of this conversation:\n" + summary.Trim() };
+                var note = new JObject { ["type"] = "text", ["text"] = text };
                 if (recent.Count > 0 && (string)recent[0]["role"] == "user")
                 {
                     ((JArray)recent[0]["content"]).Insert(0, note);
+                    _messages.AddRange(recent);
+                }
+                else if (recent.Count > 0)
+                {
+                    // Mid-turn: the summary is the user message before the kept steps.
+                    _messages.Add(new JObject { ["role"] = "user", ["content"] = new JArray(note) });
                     _messages.AddRange(recent);
                 }
                 else
                 {
                     _messages.Add(new JObject { ["role"] = "user", ["content"] = new JArray(note) });
                     _messages.Add(new JObject { ["role"] = "assistant", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = "Understood. I will continue from the summary." }) });
-                    _messages.AddRange(recent);
                 }
+                _lastInputTokens = 0;
             }
             Emit(new JObject { ["type"] = "system", ["subtype"] = "compact_boundary", ["session_id"] = _sessionId });
             return true;
+        }
+
+        /// <summary>A note of Dilan to the model, as a user message (merged into the last one if it is the user's, such as tool results).</summary>
+        private void Nudge(string text)
+        {
+            var block = new JObject { ["type"] = "text", ["text"] = text };
+            lock (_gate)
+            {
+                if (_messages.Count > 0 && (string)_messages[_messages.Count - 1]["role"] == "user" && _messages[_messages.Count - 1]["content"] is JArray content)
+                {
+                    content.Add(block);
+                    return;
+                }
+            }
+            AddMessage(new JObject { ["role"] = "user", ["content"] = new JArray(block) }, Guid.NewGuid().ToString());
+        }
+
+        /// <summary>
+        /// The model goes round in circles: summarize what was done (with what failed) to give it a clean context, and send
+        /// it another way. A small model with a fresh context often gets out of the loop; ending the turn left the task undone.
+        /// </summary>
+        private async Task RecoverAsync(string why, CancellationToken ct)
+        {
+            try { await CompactIfNeededAsync(false, ct, stuck: why).ConfigureAwait(false); }
+            catch (Exception ex) when (!(ex is OperationCanceledException)) { /* without the summary it still goes another way */ }
+            Nudge("[Dilan] You were going round in circles: " + why + ". Do not try again what already failed. Get what you need in another way, " +
+                  "even if it is slower: read the code instead of asking the debugger, evaluate a variable itself (its members) instead of calling its functions, " +
+                  "add a temporary log line and run the test, search with Grep, or try a different fix. Then continue with what the user asked.");
+        }
+
+        /// <summary>Whether the user's request is done, asked in one short request; null if done (or unknown), else the next step.</summary>
+        private async Task<string> NotDoneAsync(string lastAnswer, CancellationToken ct)
+        {
+            var results = new List<string>();
+            lock (_gate)
+                for (var i = _messages.Count - 1; i >= 0 && results.Count < 3; i--)
+                    if (_messages[i]["content"] is JArray content)
+                        foreach (var block in content.OfType<JObject>().Where(b => (string)b["type"] == "tool_result"))
+                            results.Add(Cut(OpenAITranslator.Text(block["content"]), 600));
+            var ask = "The user asked:\n" + UserRequests() + "\n\nThe agent's last tool results:\n" + string.Join("\n---\n", results) +
+                      "\n\nThe agent's last message:\n" + Cut(lastAnswer, 2000) +
+                      "\n\nIs what the user asked done? Answer DONE if it is done, or if the agent asks the user something or needs something only the user can give " +
+                      "(a decision, a permission, information), or if the user only asked a question that is answered. Otherwise answer NOT DONE: and the next step in one sentence.";
+            try
+            {
+                var answer = (await _client.CompleteAsync("You check whether a coding agent finished what the user asked. Answer in one line.",
+                    new JArray(new JObject { ["role"] = "user", ["content"] = ask }), 120, ct).ConfigureAwait(false))?.Trim() ?? "";
+                var match = Regex.Match(answer, @"^\W*NOT\s+DONE\W*(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                if (!match.Success) return null;
+                var next = match.Groups[1].Value.Trim();
+                return next.Length > 0 ? Cut(next, 400) : "continue with the next step.";
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException) || !ct.IsCancellationRequested) { return null; }
         }
 
         private static string Cut(string text, int max) => text == null || text.Length <= max ? text ?? "" : text.Substring(0, max) + "...";

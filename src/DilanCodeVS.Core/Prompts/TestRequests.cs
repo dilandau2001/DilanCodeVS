@@ -145,7 +145,8 @@ namespace DilanCodeVS.Core.Prompts
                            "Report the slowest parts with the evidence and propose concrete optimizations, without applying them. " + onlyThese;
                 default:
                     return ForEach(DilanAction.FixTest) + "\n" + results + "\n" + onlyThese +
-                           " When they pass, if you changed code that other tests use, run only the tests of those classes (runTests with filter).";
+                           " When they pass, if you changed code that other tests use, run only the tests of those classes (runTests with filter)." +
+                           (tests.Count(t => t.Failed) > 3 ? " " + DilanAction.ManyFailingTests : "");
             }
         }
 

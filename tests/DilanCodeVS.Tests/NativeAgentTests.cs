@@ -32,7 +32,8 @@ namespace DilanCodeVS.Tests
         }
 
         private (NativeAgentSession session, BlockingCollection<JObject> messages) Start(ScriptedModel model, string mode = "default",
-            ProviderKind kind = ProviderKind.AnthropicCompatible, int context = 0, string resume = null)
+            ProviderKind kind = ProviderKind.AnthropicCompatible, int context = 0, string resume = null, bool checkDone = false,
+            HttpMessageHandler handler = null, IEnumerable<AgentTool> extra = null)
         {
             var session = new NativeAgentSession(new NativeAgentOptions
             {
@@ -40,10 +41,11 @@ namespace DilanCodeVS.Tests
                 WorkingDirectory = _folder,
                 PermissionMode = mode,
                 Home = _home,
-                Handler = model,
+                Handler = handler ?? model,
                 ContextWindow = context,
                 ResumeSessionId = resume,
-                Tools = BuiltinTools.All(),
+                CheckDone = checkDone,
+                Tools = BuiltinTools.All().Concat(extra ?? new AgentTool[0]).ToList(),
             });
             var messages = new BlockingCollection<JObject>();
             session.MessageReceived += messages.Add;
@@ -226,6 +228,146 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public async Task A_long_turn_is_summarized_on_the_way_and_goes_on_with_the_request()
+        {
+            // One turn (nothing earlier to summarize) that reads more than fits the context: it used to fill it until it failed.
+            for (var i = 0; i < 8; i++) File.WriteAllText(Path.Combine(_folder, $"part{i}.txt"), $"part {i}\n" + new string('x', 3000));
+            var model = new ScriptedModel { Summary = "Summary: parts 0 to 4 read, nothing wrong in them." };
+            for (var i = 0; i < 8; i++) model.ToolCall("Read", new JObject { ["file_path"] = $"part{i}.txt" });
+            model.Text("All parts read");
+            var (session, messages) = Start(model, context: 4000);
+            await session.SendUserTextAsync("Read every part and tell me which one is wrong");
+            var turn = Turn(messages);
+
+            Assert.Equal("All parts read", (string)turn.Last()["result"]);
+            Assert.Contains(turn, m => (string)m["subtype"] == "compact_boundary");
+            var after = model.Requests.Where(r => r["tools"] != null).Last();
+            var first = (JObject)after["messages"][0];
+            Assert.Equal("user", (string)first["role"]);
+            Assert.Contains("Summary: parts 0 to 4 read", first.ToString());
+            Assert.Contains("Read every part and tell me which one is wrong", first.ToString());   // the request is not lost
+            Assert.Equal("assistant", (string)after["messages"][1]["role"]);                       // a call stays with its result
+            Assert.True(after.ToString(Formatting.None).Length / 4 < 4000);
+        }
+
+        [Fact]
+        public async Task When_the_server_says_the_conversation_does_not_fit_it_is_summarized_and_sent_again()
+        {
+            File.WriteAllText(Path.Combine(_folder, "note.txt"), "OWL");
+            var model = new ScriptedModel { Summary = "Summary: the agent read note.txt." };
+            model.ToolCall("Read", new JObject { ["file_path"] = "note.txt" });
+            model.ToolCall("Read", new JObject { ["file_path"] = "note.txt", ["offset"] = 1 });
+            model.Text("OWL");
+            var overflow = new OverflowOnce(model, after: 2);
+            var (session, messages) = Start(model, handler: overflow);
+            await session.SendUserTextAsync("word?");
+            var turn = Turn(messages);
+
+            Assert.Equal("OWL", (string)turn.Last()["result"]);
+            Assert.False((bool)turn.Last()["is_error"]);
+            Assert.Contains(turn, m => (string)m["subtype"] == "compact_boundary");
+        }
+
+        [Fact]
+        public async Task A_turn_that_ends_with_the_work_half_done_is_sent_back_to_work()
+        {
+            File.WriteAllText(Path.Combine(_folder, "note.txt"), "OWL");
+            var model = new ScriptedModel();
+            model.ToolCall("Read", new JObject { ["file_path"] = "note.txt" });
+            model.Text("I read the file. Next I will fix the test.");
+            model.ToolCall("Read", new JObject { ["file_path"] = "note.txt", ["offset"] = 1 });
+            model.Text("Fixed: the test passes.");
+            model.Checks.Enqueue("NOT DONE: the test is not fixed yet; edit the code and run the test.");
+            model.Checks.Enqueue("DONE");
+            var (session, messages) = Start(model, checkDone: true);
+            await session.SendUserTextAsync("Fix the test");
+            var turn = Turn(messages);
+
+            Assert.Equal("Fixed: the test passes.", (string)turn.Last()["result"]);
+            var nudge = model.Requests.Where(r => r["tools"] != null).ElementAt(2)["messages"].Last().ToString();
+            Assert.Contains("not finished yet: the test is not fixed yet", nudge);
+        }
+
+        [Fact]
+        public async Task The_answers_say_the_context_window_of_the_model_for_the_meter()
+        {
+            var model = new ScriptedModel();
+            model.Text("hi");
+            var (session, messages) = Start(model, context: 8000);
+            await session.SendUserTextAsync("hello");
+            var turn = Turn(messages);
+
+            // Before the turn ends: the panel measured against Claude's 200k until the result came.
+            Assert.Equal(8000, (int)turn.First(m => (string)m["type"] == "assistant")["context_window"]);
+        }
+
+        [Fact]
+        public async Task A_question_answered_without_tools_is_not_checked()
+        {
+            var model = new ScriptedModel();
+            model.Text("42");
+            model.Checks.Enqueue("NOT DONE: never asked");
+            var (session, messages) = Start(model, checkDone: true);
+            await session.SendUserTextAsync("What is 6 x 7?");
+            Assert.Equal("42", (string)Turn(messages).Last()["result"]);
+            Assert.Single(model.Requests);
+        }
+
+        [Fact]
+        public async Task A_tool_that_fails_says_how_to_get_the_same_in_another_way()
+        {
+            var runTests = new AgentTool("mcp__visualstudio__runTests", "runTests", ToolKind.Execute, AgentTool.SchemaOf(),
+                (i, c, ct) => throw new InvalidOperationException("Test Explorer is not available"));
+            var model = new ScriptedModel();
+            model.ToolCall("mcp__visualstudio__runTests", new JObject());
+            model.Text("ok");
+            var (session, messages) = Start(model, "bypassPermissions", extra: new[] { runTests });
+            await session.SendUserTextAsync("Run the tests");
+            Turn(messages);
+
+            var result = model.Requests[1]["messages"].Last().ToString();
+            Assert.Contains("Test Explorer is not available", result);
+            Assert.Contains("If it keeps failing, get the same in another way", result);
+            Assert.Contains("dotnet test", result);
+        }
+
+        [Fact]
+        public async Task A_huge_tool_output_keeps_its_start_and_end()
+        {
+            var dump = new AgentTool("mcp__visualstudio__readOutput", "readOutput", ToolKind.Read, AgentTool.SchemaOf(),
+                (i, c, ct) => Task.FromResult(new ToolResult("FIRST " + new string('y', 50000) + " LAST")));
+            var model = new ScriptedModel();
+            model.ToolCall("mcp__visualstudio__readOutput", new JObject());
+            model.Text("ok");
+            var (session, messages) = Start(model, context: 8000, extra: new[] { dump });
+            await session.SendUserTextAsync("What does the output say?");
+            Turn(messages);
+
+            var result = (string)model.Requests[1]["messages"].Last()["content"][0]["content"];
+            Assert.StartsWith("FIRST", result);
+            Assert.EndsWith("LAST", result);
+            Assert.Contains("characters left out", result);
+            Assert.True(result.Length < 9000);
+        }
+
+        /// <summary>Answers "context length exceeded" to one request, then lets the script answer.</summary>
+        private sealed class OverflowOnce : DelegatingHandler
+        {
+            private int _left;
+            public OverflowOnce(HttpMessageHandler inner, int after) : base(inner) => _left = after;
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                if (Interlocked.Decrement(ref _left) == 0)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    {
+                        Content = new StringContent("{\"error\":{\"message\":\"The number of tokens to keep from the initial prompt is greater than the context length\"}}", Encoding.UTF8, "application/json"),
+                    });
+                return base.SendAsync(request, cancellationToken);
+            }
+        }
+
+        [Fact]
         public async Task OpenAI_servers_work_through_the_translator()
         {
             File.WriteAllText(Path.Combine(_folder, "note.txt"), "OWL");
@@ -266,6 +408,35 @@ namespace DilanCodeVS.Tests
             Assert.Matches(BuiltinTools.GlobRegex("**/*.{cs,vb}"), "x/y.vb");
         }
 
+        [Fact]
+        public async Task An_unexpected_error_ends_the_turn_with_a_message_not_in_silence()
+        {
+            var session = new NativeAgentSession(new NativeAgentOptions
+            {
+                Provider = new ProviderSettings { Kind = ProviderKind.AnthropicCompatible, BaseUrl = "http://model.test", Model = "test-model" },
+                WorkingDirectory = _folder,
+                Home = _home,
+                Handler = new FailingModel(),
+                Tools = BuiltinTools.All(),
+            });
+            var messages = new BlockingCollection<JObject>();
+            session.MessageReceived += messages.Add;
+            session.Start();
+
+            await session.SendUserTextAsync("Fix all the tests");
+            var result = Turn(messages).Last();
+
+            Assert.True((bool)result["is_error"]);
+            Assert.Contains("unexpected failure", (string)result["result"]);
+            Assert.Contains("continue", (string)result["result"]);
+        }
+
+        private sealed class FailingModel : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+                throw new ArgumentException("unexpected failure");
+        }
+
         /// <summary>Answers each request with the next scripted reply, as Anthropic or OpenAI SSE.</summary>
         internal sealed class ScriptedModel : HttpMessageHandler
         {
@@ -273,6 +444,10 @@ namespace DilanCodeVS.Tests
             public List<JObject> Requests { get; } = new List<JObject>();
             public List<string> Urls { get; } = new List<string>();
             public bool OpenAI { get; set; }
+            /// <summary>When set, the requests to summarize the conversation get this answer (out of the script).</summary>
+            public string Summary { get; set; }
+            /// <summary>Answers to the requests that check whether the work is done (out of the script); DONE when empty.</summary>
+            public Queue<string> Checks { get; } = new Queue<string>();
 
             public void Text(string text) => _replies.Enqueue(new JObject { ["text"] = text });
             public void ToolCall(string name, JObject input) => _replies.Enqueue(new JObject { ["tool"] = name, ["input"] = input });
@@ -288,7 +463,10 @@ namespace DilanCodeVS.Tests
                 lock (Requests)
                 {
                     Requests.Add(body);
-                    reply = _replies.Count > 0 ? _replies.Dequeue() : new JObject { ["text"] = "(script ended)" };
+                    var system = body["system"]?.ToString() ?? "";
+                    if (Summary != null && system.StartsWith("You summarize a conversation", StringComparison.Ordinal)) reply = new JObject { ["text"] = Summary };
+                    else if (system.StartsWith("You check whether", StringComparison.Ordinal)) reply = new JObject { ["text"] = Checks.Count > 0 ? Checks.Dequeue() : "DONE" };
+                    else reply = _replies.Count > 0 ? _replies.Dequeue() : new JObject { ["text"] = "(script ended)" };
                 }
                 var sse = OpenAI ? OpenAISse(reply) : AnthropicSse(reply);
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
