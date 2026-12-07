@@ -88,7 +88,8 @@ namespace DilanCodeVS.Core.Agent
         {
             try
             {
-                var info = new ProcessStartInfo("git", string.Join(" ", args.Select(a => a.Contains(" ") ? "\"" + a + "\"" : a)))
+                // Names as they are, not quoted with escapes ("Caf\303\251.cs"), whatever the user's configuration says.
+                var info = new ProcessStartInfo("git", "-c core.quotepath=false " + string.Join(" ", args.Select(a => a.Contains(" ") ? "\"" + a + "\"" : a)))
                 {
                     WorkingDirectory = folder,
                     UseShellExecute = false,
@@ -136,18 +137,53 @@ namespace DilanCodeVS.Core.Agent
             if (mergeBase != null) ParseLogNames(Git(root, "log", "--no-color", "--format=%x01%h %s", "--name-only", "-n", "100", mergeBase + "..HEAD") ?? "", root, diff);
 
             // Changes of spaces or line endings only are not changes of behaviour: a file saved with other line endings is not "every line changed".
-            ParseUnifiedDiff(Git(root, "diff", "--no-color", "--no-ext-diff", "--unified=0", "-w", "--ignore-blank-lines", from) ?? "", root, diff);
-            foreach (var line in (Git(root, "diff", "--numstat", "-w", from) ?? "").Split('\n'))
+            // A rename counts as a deletion and an addition: with renames, --numstat writes "old => new", which is not a path.
+            ParseUnifiedDiff(Git(root, "diff", "--no-color", "--no-ext-diff", "--no-renames", "--unified=0", "-w", "--ignore-blank-lines", from) ?? "", root, diff);
+            foreach (var line in (Git(root, "diff", "--numstat", "--no-renames", "-w", from) ?? "").Split('\n'))
             {
                 var parts = line.Split('\t');
                 if (parts.Length < 3) continue;
                 int.TryParse(parts[0], out var added);
                 int.TryParse(parts[1], out var removed);
-                diff.Stats[Path.GetFullPath(Path.Combine(root, parts[2].Trim().Replace('/', '\\')))] = (added, removed);
+                if (FullPath(root, parts[2]) is string changed) diff.Stats[changed] = (added, removed);
             }
             foreach (var line in (Git(root, "ls-files", "--others", "--exclude-standard") ?? "").Split('\n'))
-                if (line.Trim().Length > 0) diff.Untracked.Add(Path.GetFullPath(Path.Combine(root, line.Trim().Replace('/', '\\'))));
+                if (FullPath(root, line) is string untracked) diff.Untracked.Add(untracked);
             return diff;
+        }
+
+        /// <summary>
+        /// The full path of a name git printed, relative to the repository; null if it is not a valid path (git may quote
+        /// names with escapes, and a line may not be a name at all): one odd name must not stop the rest.
+        /// </summary>
+        public static string FullPath(string root, string name)
+        {
+            name = Unquote(name?.Trim() ?? "");
+            if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || name.IndexOfAny(new[] { '<', '>', '"', '|', '*', '?' }) >= 0) return null;
+            try { return Path.GetFullPath(Path.Combine(root, name.Replace('/', '\\'))); }
+            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { return null; }
+        }
+
+        /// <summary>A name as git quotes it ("dir/Caf\303\251.cs": C escapes, UTF-8 bytes in octal), unquoted.</summary>
+        public static string Unquote(string name)
+        {
+            if (name == null || name.Length < 2 || name[0] != '"' || name[name.Length - 1] != '"') return name;
+            var bytes = new List<byte>();
+            var end = name.Length - 1;
+            for (var i = 1; i < end; i++)
+            {
+                var c = name[i];
+                if (c != '\\' || i + 1 >= end) { bytes.AddRange(Encoding.UTF8.GetBytes(c.ToString())); continue; }
+                var next = name[++i];
+                if (next >= '0' && next <= '7' && i + 2 < end)
+                {
+                    bytes.Add(Convert.ToByte(name.Substring(i, 3), 8));
+                    i += 2;
+                    continue;
+                }
+                bytes.AddRange(Encoding.UTF8.GetBytes(next == 'n' ? "\n" : next == 't' ? "\t" : next.ToString()));
+            }
+            return Encoding.UTF8.GetString(bytes.ToArray());
         }
 
         /// <summary>The files of each commit, from git log --format=%x01%h %s --name-only.</summary>
@@ -159,7 +195,8 @@ namespace DilanCodeVS.Core.Agent
                 var line = raw.Trim();
                 if (raw.StartsWith("\u0001", StringComparison.Ordinal)) { commit = raw.Substring(1).Trim(); continue; }
                 if (line.Length == 0 || commit == null) continue;
-                var file = Path.GetFullPath(Path.Combine(root, line.Replace('/', '\\')));
+                var file = FullPath(root, line);
+                if (file == null) continue;
                 if (!diff.FileCommits.TryGetValue(file, out var list)) diff.FileCommits[file] = list = new List<string>();
                 if (!list.Contains(commit)) list.Add(commit);
             }
@@ -182,7 +219,8 @@ namespace DilanCodeVS.Core.Agent
                 if (raw.StartsWith("+++ ", StringComparison.Ordinal))
                 {
                     var name = raw.Substring(4).Trim();
-                    file = name == "/dev/null" ? null : Path.GetFullPath(Path.Combine(root, (name.StartsWith("b/") ? name.Substring(2) : name).Replace('/', '\\')));
+                    name = Unquote(name);
+                    file = name == "/dev/null" ? null : FullPath(root, name.StartsWith("b/", StringComparison.Ordinal) ? name.Substring(2) : name);
                     if (file != null && !diff.Files.ContainsKey(file)) diff.Files[file] = new List<(int, int)>();
                     continue;
                 }
@@ -274,7 +312,7 @@ namespace DilanCodeVS.Core.Agent
                 var text = File.ReadLines(file).Skip(line - 1).FirstOrDefault()?.Trim() ?? "";
                 return text.Length > 200 ? text.Substring(0, 200) + "…" : text;
             }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return ""; }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is NotSupportedException) { return ""; }
         }
 
         /// <summary>A test name filter with several names ("A|B" or "A, B") as a VSTest filter expression.</summary>

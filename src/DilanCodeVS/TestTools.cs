@@ -364,12 +364,21 @@ namespace DilanCodeVS
             // Where each failure is in the code and whether the branch changed it.
             if (report != null && (int?)report["failed"] > 0)
             {
-                var branch = TestInvestigation.BranchChanges(target.Folder);
-                // The sources may be outside the solution folder (CMake in buildDebug): the folders of the solution's files count too.
-                IEnumerable<string> sourceRoots = null;
-                try { sourceRoots = GetSolutionIndex()?.Roots; }
-                catch (Exception ex) when (!(ex is OperationCanceledException)) { }
-                TestInvestigation.Annotate(report, target.Folder, branch, sourceRoots);
+                // The clues are extras: if they cannot be worked out, the results of the tests are still returned.
+                BranchDiff branch = null;
+                try
+                {
+                    branch = TestInvestigation.BranchChanges(target.Folder);
+                    // The sources may be outside the solution folder (CMake in buildDebug): the folders of the solution's files count too.
+                    IEnumerable<string> sourceRoots = null;
+                    try { sourceRoots = GetSolutionIndex()?.Roots; }
+                    catch (Exception ex) when (!(ex is OperationCanceledException)) { }
+                    TestInvestigation.Annotate(report, target.Folder, branch, sourceRoots);
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is OutOfMemoryException))
+                {
+                    report["clues"] = "Where the failures are and what the branch changed could not be worked out (" + ex.Message + "); use branchChanges or git.";
+                }
                 if (branch != null) report["branch"] = (string.IsNullOrEmpty(branch.Branch) || branch.Branch == "HEAD" ? "" : branch.Branch + " against ") + branch.Base
                                                        + (branch.Commits.Count > 0 ? $", {branch.Commits.Count} commit(s)" : "")
                                                        + $", {branch.Files.Count + branch.Untracked.Count} changed file(s): call branchChanges for the details";

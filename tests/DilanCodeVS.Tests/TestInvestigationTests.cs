@@ -181,6 +181,44 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public void Renamed_files_and_names_with_accents_do_not_break_the_branch_changes()
+        {
+            // At work: after the tests ran, "Illegal characters in path" (git writes renames as "old => new" and quotes
+            // names with accents), and the whole runTests failed.
+            if (TestInvestigation.Git(_folder, "--version") == null) return; // git not installed
+            string Git(params string[] args) => TestInvestigation.Git(_folder, new[] { "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false" }.Concat(args).ToArray());
+            Git("init", "-q", "-b", "main");
+            Directory.CreateDirectory(Path.Combine(_folder, "src"));
+            File.WriteAllText(Path.Combine(_folder, "src", "Old.cs"), "class Old\n{\n    int A() => 1;\n    int B() => 2;\n    int C() => 3;\n}\n");
+            Git("add", "-A");
+            Git("commit", "-q", "-m", "base");
+            Git("checkout", "-q", "-b", "feature");
+            Git("mv", "src/Old.cs", "src/New.cs");
+            File.WriteAllText(Path.Combine(_folder, "src", "Cálculo.cs"), "class Calculo { }\n");
+            Git("add", "-A");
+            Git("commit", "-q", "-m", "rename and accents");
+            File.WriteAllText(Path.Combine(_folder, "src", "Señal.cs"), "class Senal { }\n");   // untracked
+
+            var diff = TestInvestigation.BranchChanges(_folder);
+
+            var files = diff.Files.Keys.Concat(diff.Stats.Keys).Concat(diff.Untracked).Concat(diff.FileCommits.Keys).ToList();
+            Assert.DoesNotContain(files, f => f.IndexOfAny(new[] { '"', '<', '>', '|' }) >= 0);
+            Assert.Contains(Path.Combine(_folder, "src", "New.cs"), diff.Stats.Keys);
+            Assert.Contains(Path.Combine(_folder, "src", "Cálculo.cs"), diff.Files.Keys);
+            Assert.Contains(Path.Combine(_folder, "src", "Señal.cs"), diff.Untracked);
+        }
+
+        [Fact]
+        public void A_name_git_printed_becomes_a_path_or_nothing()
+        {
+            Assert.Equal("dir/Cálculo.cs", TestInvestigation.Unquote("\"dir/C\\303\\241lculo.cs\""));
+            Assert.Equal("plain.cs", TestInvestigation.Unquote("plain.cs"));
+            Assert.Equal(Path.Combine("C:\\r", "dir", "Cálculo.cs"), TestInvestigation.FullPath("C:\\r", "\"dir/C\\303\\241lculo.cs\""));
+            Assert.Null(TestInvestigation.FullPath("C:\\r", "src/{Old.cs => New.cs}"));
+            Assert.Null(TestInvestigation.FullPath("C:\\r", "  "));
+        }
+
+        [Fact]
         public void Several_test_names_become_one_filter()
         {
             Assert.Equal("FullyQualifiedName~A|FullyQualifiedName~B.C", TestInvestigation.VsTestFilter("A | B.C"));

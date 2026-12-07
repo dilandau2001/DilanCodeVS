@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.3.4
+
+- **Running tests in a branch with renamed files no longer fails.** After the tests ran, working out what the branch changed failed with "Illegal characters in path" when the branch renamed a file (git writes it as `old => new`) or had file names with accents (git quotes them), and the whole `runTests` failed, so the agent ran the tests again. Those names are now read correctly, an odd name is skipped instead of stopping the rest, and if the clues about the branch cannot be worked out, `runTests` still returns the results of the tests.
+
 ## 1.3.3
 
 - **Test Explorer menu like Copilot's.** Right-clicking tests shows *Explain Failure with Dilan*, *Debug with Dilan*, *Profile with Dilan* and *Fix with Dilan*. They act on the selected tests (a class or project selected counts as its tests); Explain and Fix are enabled when one of them failed, and with nothing selected they take the tests that failed in Test Explorer. Each request names the tests with their last result and duration, and the agent runs only those: it no longer runs the whole suite at the end (a solution can have thousands of tests). `listTests` with `onlyFailed` lists the tests whose last run failed, with the message.
