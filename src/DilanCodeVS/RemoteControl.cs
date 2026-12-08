@@ -36,7 +36,7 @@ namespace DilanCodeVS
                     RequireLocalModel(package);
                     var window = await package.ShowPanelAsync();
                     await package.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
-                    window.Chat.RemoteAsk(text, (bool?)request["newTab"] ?? false);
+                    window.Chat.RemoteAsk(text, (bool?)request["newTab"] ?? false, (string)request["effort"]);
                     return new JObject { ["sent"] = true };
                 }
 

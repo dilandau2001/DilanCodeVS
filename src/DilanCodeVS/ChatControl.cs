@@ -386,7 +386,7 @@ namespace DilanCodeVS
         // ---------- remote control (development, see RemoteControl) ----------
 
         /// <summary>Sends a prompt as if the user typed it, in the active tab or in a new one.</summary>
-        internal void RemoteAsk(string text, bool newTab) => Post("remote", new { text, newTab });
+        internal void RemoteAsk(string text, bool newTab, string effort = null) => Post("remote", new { text, newTab, effort });
 
         internal bool RemoteAnswer(string id, bool allow)
         {

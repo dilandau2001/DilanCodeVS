@@ -11,7 +11,7 @@ Steps to publish Dilan Code so it can be installed from Extensions > Manage Exte
 ## Each version
 
 1. Raise `Version` in `source.extension.vsixmanifest` and add the changes to `CHANGELOG.md`.
-2. Build: `.\build.ps1` (Release). Delete `bin` and `obj` first when the version changes.
+2. Build: `.\build.ps1` (Release). Delete `bin` and `obj` first when the version changes. The package to publish is `dist\DilanCodeVS-<version>.vsix` (the build copies it there): upload that one, not `bin\...\DilanCodeVS.vsix`, which has no version in its name, and check that the upload form shows the new version.
 3. Publish:
 
    ```powershell
@@ -21,7 +21,7 @@ Steps to publish Dilan Code so it can be installed from Extensions > Manage Exte
 
    `publish.ps1` uses `VsixPublisher.exe` from the `Microsoft.VSSDK.BuildTools` NuGet package that the build restores (or from the Visual Studio SDK workload).
 
-   Or, the usual way now, upload the `.vsix` in <https://marketplace.visualstudio.com/manage>: for a new extension **New extension > Visual Studio**; for a new version, **... > Update** on the extension. Paste `marketplace/overview.md` as the description.
+   Or, the usual way now, upload `dist\DilanCodeVS-<version>.vsix` in <https://marketplace.visualstudio.com/manage>: for a new extension **New extension > Visual Studio**; for a new version, **... > Manage** on the extension, then **Add version** at the end of the page. Paste `marketplace/overview.md` as the description.
 
 The Marketplace checks the package before listing it; it can take some minutes. Users get updates automatically.
 

@@ -43,6 +43,7 @@ namespace DilanCodeVS
             Microsoft.Assumes.Present(dte);
             Microsoft.Assumes.Present(components);
             var tools = new AgentTools(host, dte, components.GetService<VisualStudioWorkspace>());
+            tools.WatchBuilds();
             Instance = tools;
             return tools.Describe();
         }
@@ -58,9 +59,9 @@ namespace DilanCodeVS
             new IdeTool("getSolutionInfo", "Get the open solution: projects, target frameworks, startup project and active configuration.", true,
                 (a, ct) => SolutionInfoAsync()),
             new IdeTool("buildSolution",
-                "Build the solution (or one project) with Visual Studio's MSBuild and return errors. Use it instead of 'dotnet build', which fails on .NET Framework, C++ and VSIX projects.",
-                false, (a, ct) => BuildAsync((string)a["projectName"], (bool?)a["rebuild"] ?? false, ct),
-                "projectName:string", "rebuild:boolean"),
+                "Build the solution (or one project) with Visual Studio's MSBuild and return errors. If the last build failed and no file changed since, it returns that build's errors without building again (force: true builds anyway). Use it instead of 'dotnet build', which fails on .NET Framework, C++ and VSIX projects.",
+                false, (a, ct) => BuildAsync((string)a["projectName"], (bool?)a["rebuild"] ?? false, ct, (bool?)a["force"] ?? false),
+                "projectName:string", "rebuild:boolean", "force:boolean"),
             new IdeTool("findSymbols", "Search declarations (types and members) in the C#/VB solution by name pattern, using Roslyn.", true,
                 (a, ct) => FindSymbolsAsync((string)a["query"], ct), "query:string!"),
             new IdeTool("findReferences", "Find every reference to a C#/VB symbol in the solution, using Roslyn.", true,
@@ -177,8 +178,9 @@ namespace DilanCodeVS
             return result;
         }
 
-        private async System.Threading.Tasks.Task<JToken> BuildAsync(string projectName, bool rebuild, CancellationToken ct)
+        private async System.Threading.Tasks.Task<JToken> BuildAsync(string projectName, bool rebuild, CancellationToken ct, bool force = false)
         {
+            if (!rebuild && !force && await LastFailedBuildAsync(ct) is JObject last) return last;
             var stopped = await EndDebuggingAsync(ct);
             return WithNote(await BuildOnlyAsync(projectName, rebuild, ct), stopped);
         }
@@ -188,7 +190,13 @@ namespace DilanCodeVS
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
             if (!_dte.Solution.IsOpen) throw new InvalidOperationException("No solution is open. Build from the shell instead.");
             var build = _dte.Solution.SolutionBuild;
-            if (build.BuildState == vsBuildState.vsBuildStateInProgress) throw new InvalidOperationException("A build is already running.");
+            // A build the user started: its result is the answer, once it ends.
+            if (build.BuildState == vsBuildState.vsBuildStateInProgress)
+            {
+                await WaitForBuildAsync(ct, cancelOnStop: false);
+                if (await LastFailedBuildAsync(ct) is JObject running) return running;
+            }
+            if (!rebuild && await LastFailedBuildAsync(ct) is JObject last) return last;
             _host.SaveAll();
 
             if (rebuild)
@@ -211,8 +219,13 @@ namespace DilanCodeVS
                 build.BuildProject(configuration.Name + "|" + configuration.PlatformName, project.UniqueName, false);
             }
             await WaitForBuildAsync(ct);
-            var failed = build.LastBuildInfo;
+            return BuildResult(projectName);
+        }
 
+        private JObject BuildResult(string projectName)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var failed = _dte.Solution.SolutionBuild.LastBuildInfo;
             var output = BuildOutput();
             var lines = output.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
             var errors = lines.Where(l => l.IndexOf(": error ", StringComparison.OrdinalIgnoreCase) >= 0
@@ -240,11 +253,62 @@ namespace DilanCodeVS
             return result;
         }
 
-        private async Task WaitForBuildAsync(CancellationToken ct)
+        // When the last build or rebuild ended (UTC), from Visual Studio's events: the user's builds count too.
+        private DateTime? _buildDone;
+        private BuildEvents _buildEvents;
+
+        private void WatchBuilds()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            // The events object must be kept, or the COM wrapper is collected and the events stop.
+            _buildEvents = _dte.Events.BuildEvents;
+            _buildEvents.OnBuildBegin += (scope, action) => _buildDone = null;
+            _buildEvents.OnBuildDone += (scope, action) =>
+                _buildDone = action == vsBuildAction.vsBuildActionBuild || action == vsBuildAction.vsBuildActionRebuildAll ? DateTime.UtcNow : (DateTime?)null;
+        }
+
+        /// <summary>
+        /// The errors of the last build when it failed and nothing changed since (no unsaved document, no file of the solution
+        /// written after it): building again would only give the same errors. Null when a build is needed.
+        /// </summary>
+        private async System.Threading.Tasks.Task<JObject> LastFailedBuildAsync(CancellationToken ct)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            if (!_dte.Solution.IsOpen || !(_buildDone is DateTime done)) return null;
+            var build = _dte.Solution.SolutionBuild;
+            if (build.BuildState != vsBuildState.vsBuildStateDone || build.LastBuildInfo == 0) return null;
+            foreach (EnvDTE.Document document in _dte.Documents)
+                if (!document.Saved) return null;
+            var files = GetSolutionIndex()?.Files;
+            if (files == null) return null;
+            var projects = Projects().Select(p =>
+            {
+                ThreadHelper.ThrowIfNotOnUIThread();
+                try { return p.FullName; } catch (Exception ex) when (!(ex is OutOfMemoryException)) { return null; }
+            }).Where(f => !string.IsNullOrEmpty(f)).ToList();
+            await System.Threading.Tasks.TaskScheduler.Default;
+            // A second of slack: the file times and the event are not taken at the same instant.
+            var since = done.AddSeconds(-1);
+            foreach (var file in files.Concat(projects))
+            {
+                ct.ThrowIfCancellationRequested();
+                try { if (File.GetLastWriteTimeUtc(file) > since) return null; }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is NotSupportedException) { }
+            }
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            var result = BuildResult(null);
+            result["reused"] = $"Not built again: the build that ended at {done.ToLocalTime():HH:mm:ss} failed and no file changed since, so these are its errors. " +
+                               "Fix them and call buildSolution again (force: true builds anyway).";
+            return result;
+        }
+
+        private async Task WaitForBuildAsync(CancellationToken ct, bool cancelOnStop = true)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             while (_dte.Solution.SolutionBuild.BuildState == vsBuildState.vsBuildStateInProgress)
             {
+                // A build the user started is theirs: stopping the agent does not cancel it.
+                if (ct.IsCancellationRequested && !cancelOnStop) ct.ThrowIfCancellationRequested();
                 if (ct.IsCancellationRequested)
                 {
                     _dte.ExecuteCommand("Build.Cancel");

@@ -28,6 +28,7 @@ namespace DilanCodeVS.Core.Providers
         public bool UseProxy { get; set; }
         public string CaCertificateFile { get; set; } = "";
         public int MaxOutputTokens { get; set; }
+        public int ContextWindow { get; set; }
 
         [JsonIgnore]
         public bool IsClaude => Kind == ProviderKind.Claude;
@@ -43,6 +44,7 @@ namespace DilanCodeVS.Core.Providers
             UseProxy = UseProxy,
             CaCertificateFile = CaCertificateFile ?? "",
             MaxOutputTokens = MaxOutputTokens,
+            ContextWindow = ContextWindow,
         };
 
         public ProviderProfile Clone() => JsonConvert.DeserializeObject<ProviderProfile>(JsonConvert.SerializeObject(this));

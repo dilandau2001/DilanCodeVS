@@ -149,6 +149,8 @@ namespace DilanCodeVS.Tests
             Assert.Equal(1, (int)events[4].data["index"]);
             Assert.Equal("tool_use", (string)events[8].data["delta"]["stop_reason"]);
             Assert.Equal(7, (int)events[8].data["usage"]["output_tokens"]);
+            // The request's size, which the context meter and the summary need.
+            Assert.Equal(10, (int)events[8].data["usage"]["input_tokens"]);
         }
 
         [Fact]
@@ -319,6 +321,53 @@ namespace DilanCodeVS.Tests
             Assert.Null(local["dilan_no_thinking"]);
             Assert.Null((await Sent("https://llm.mycompany.com/v1", true))["reasoning_effort"]);   // remote: may not know the value
             Assert.Null((await Sent("http://localhost:1234", false))["reasoning_effort"]);         // the agent's turns may think
+        }
+
+        [Theory]
+        [InlineData("low", "low")]
+        [InlineData("medium", "medium")]
+        [InlineData("high", "high")]
+        [InlineData("xhigh", "high")]
+        [InlineData("max", "high")]
+        [InlineData("", null)]
+        [InlineData(null, null)]
+        public async Task The_effort_of_the_panel_is_sent_as_reasoning_effort(string effort, string expected)
+        {
+            var server = new FakeOpenAI();
+            using (var client = new DilanCodeVS.Core.Agent.ModelClient(new ProviderSettings { Kind = ProviderKind.OpenAICompatible, BaseUrl = "https://llm.mycompany.com/v1", Model = "gpt-oss-120b", ApiKey = "k" }, server) { Effort = effort })
+            {
+                await client.StreamAsync(new JObject { ["max_tokens"] = 100, ["messages"] = new JArray(new JObject { ["role"] = "user", ["content"] = "hi" }) }, _ => { }, CancellationToken.None);
+                Assert.Equal(expected, (string)server.Body["reasoning_effort"]);
+            }
+        }
+
+        [Fact]
+        public async Task A_model_that_does_not_reason_gets_the_request_again_without_the_effort()
+        {
+            var server = new RejectsEffort();
+            using (var client = new DilanCodeVS.Core.Agent.ModelClient(new ProviderSettings { Kind = ProviderKind.OpenAICompatible, BaseUrl = "https://api.example.com/v1", Model = "gpt-4o", ApiKey = "k" }, server) { Effort = "high" })
+            {
+                var request = new JObject { ["max_tokens"] = 100, ["messages"] = new JArray(new JObject { ["role"] = "user", ["content"] = "hi" }) };
+                await client.StreamAsync(request, _ => { }, CancellationToken.None);
+                await client.StreamAsync(request, _ => { }, CancellationToken.None);
+            }
+            Assert.Equal(new[] { true, false, false }, server.WithEffort.ToArray());
+        }
+
+        private sealed class RejectsEffort : HttpMessageHandler
+        {
+            public readonly List<bool> WithEffort = new List<bool>();
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var body = JObject.Parse(await request.Content.ReadAsStringAsync());
+                WithEffort.Add(body["reasoning_effort"] != null);
+                if (body["reasoning_effort"] != null)
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":{\"message\":\"Unrecognized request argument supplied: reasoning_effort\"}}") };
+                var sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n" +
+                          "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
+            }
         }
 
         /// <summary>Answers <c>status</c> the first <c>times</c> requests, then a normal streamed answer.</summary>

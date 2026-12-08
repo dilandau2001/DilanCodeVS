@@ -299,6 +299,9 @@ namespace DilanCodeVS
                 Text("Max output tokens", provider.MaxOutputTokens == 0 ? "" : provider.MaxOutputTokens.ToString(),
                     v => provider.MaxOutputTokens = int.TryParse(v, out var n) && n > 0 ? n : 0,
                     "Limit for each reply. Empty: what the agent asks for (up to 32k). Set it, for example to 8192, if the server rejects requests because max_tokens exceeds its context.");
+                Text("Context window (tokens)", provider.ContextWindow == 0 ? "" : provider.ContextWindow.ToString(),
+                    v => provider.ContextWindow = int.TryParse(v, out var n) && n > 0 ? n : 0,
+                    "How many tokens the model takes in a request (for example 200000). Empty: asked of the server when it says it (LM Studio, vLLM, OpenRouter), else 128k for a remote server and 64k for a local one. The built-in agent summarizes the conversation at 75% of it.");
                 _ = name;
             }
             finally { _loading = false; }

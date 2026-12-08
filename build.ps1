@@ -1,4 +1,4 @@
-# Builds the extension. The VSIX ends up in src\DilanCodeVS\bin\<config>\net472.
+# Builds the extension. The VSIX ends up in src\DilanCodeVS\bin\<config>\net472, and in Release also in dist\DilanCodeVS-<version>.vsix.
 param([string]$Configuration = "Release")
 $ErrorActionPreference = "Stop"
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -10,4 +10,11 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Remove-Item "$PSScriptRoot\src\DilanCodeVS\obj\$Configuration\net472\extension.vsixmanifest", "$PSScriptRoot\src\DilanCodeVS\bin\$Configuration\net472\extension.vsixmanifest" -ErrorAction SilentlyContinue
 & $msbuild "$PSScriptRoot\src\DilanCodeVS\DilanCodeVS.csproj" /restore /p:Configuration=$Configuration /v:minimal /nologo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Get-ChildItem "$PSScriptRoot\src\DilanCodeVS\bin\$Configuration" -Recurse -Filter *.vsix | Select-Object -ExpandProperty FullName
+# The package to publish, named with its version (the Marketplace shows the file name when it is uploaded).
+$vsix = "$PSScriptRoot\src\DilanCodeVS\bin\$Configuration\net472\DilanCodeVS.vsix"
+$version = ([xml](Get-Content "$PSScriptRoot\src\DilanCodeVS\source.extension.vsixmanifest")).PackageManifest.Metadata.Identity.Version
+if ($Configuration -eq "Release" -and (Test-Path $vsix)) {
+    New-Item -ItemType Directory -Force "$PSScriptRoot\dist" | Out-Null
+    Copy-Item $vsix "$PSScriptRoot\dist\DilanCodeVS-$version.vsix" -Force
+    "$PSScriptRoot\dist\DilanCodeVS-$version.vsix"
+} else { $vsix }

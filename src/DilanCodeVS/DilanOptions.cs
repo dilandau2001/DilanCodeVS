@@ -129,7 +129,7 @@ namespace DilanCodeVS
         public bool Notify { get; set; } = true;
 
         [Category(ChatPanel), DisplayName("Sound when done or asking permission")]
-        [Description("Plays the Windows notification sound in the same cases.")]
+        [Description("Plays the Windows notification sound when a reply ends (the agent finished working) or the agent needs your permission, also when Visual Studio is in the foreground.")]
         public bool PlaySound { get; set; }
 
         [Category(ChatPanel), DisplayName("Suggest the next request")]

@@ -29,33 +29,58 @@ namespace DilanCodeVS.Core.Agent
         }
 
         /// <summary>
-        /// The context the local server loaded the model with (LM Studio: loaded_context_length in /api/v0/models), or 0
-        /// when it is not a server on this machine or it does not say. Asked only of localhost: never of a paid provider.
+        /// The context the server says the model has: LM Studio the one it loaded it with (/api/v0/models), other OpenAI-compatible
+        /// servers in their list of models (vLLM max_model_len, OpenRouter context_length…); 0 when it does not say. Listing the
+        /// models costs nothing: no tokens are sent to the model.
         /// </summary>
         public async Task<int> LoadedContextAsync(string model, CancellationToken ct)
         {
             if (_settings.Kind != ProviderKind.OpenAICompatible || string.IsNullOrEmpty(model)) return 0;
             if (!Uri.TryCreate(_settings.BaseUrl, UriKind.Absolute, out var url)) return 0;
-            if (!url.IsLoopback && !string.Equals(url.Host, "localhost", StringComparison.OrdinalIgnoreCase)) return 0;
-            try
+            var lists = new List<string>();
+            if (IsLocalServer) lists.Add(url.GetLeftPart(UriPartial.Authority) + "/api/v0/models");
+            lists.Add(ProviderSettings.OpenAIBase(_settings.BaseUrl) + "/models");
+            foreach (var list in lists)
             {
-                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                try
                 {
-                    timeout.CancelAfter(TimeSpan.FromSeconds(3));
-                    var root = url.GetLeftPart(UriPartial.Authority);
-                    using (var response = await _client.GetAsync(root + "/api/v0/models", timeout.Token).ConfigureAwait(false))
+                    using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                    using (var request = new HttpRequestMessage(HttpMethod.Get, list))
                     {
-                        if (!response.IsSuccessStatusCode) return 0;
-                        var models = JObject.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false))["data"] as JArray;
-                        var loaded = models?.OfType<JObject>().FirstOrDefault(m => string.Equals((string)m["id"], model, StringComparison.OrdinalIgnoreCase));
-                        return (int?)loaded?["loaded_context_length"] ?? 0;
+                        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                        if (!string.IsNullOrEmpty(_settings.ApiKey))
+                        {
+                            request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _settings.ApiKey);
+                            request.Headers.TryAddWithoutValidation("api-key", _settings.ApiKey);
+                        }
+                        using (var response = await _client.SendAsync(request, timeout.Token).ConfigureAwait(false))
+                        {
+                            if (!response.IsSuccessStatusCode) continue;
+                            var window = ContextOf(JToken.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false)), model);
+                            if (window > 0) return window;
+                        }
                     }
                 }
+                catch (Exception e) when (e is HttpRequestException || e is OperationCanceledException || e is JsonException || e is FormatException || e is InvalidCastException)
+                {
+                    // Not said there: the next list, or the default.
+                }
             }
-            catch (Exception e) when (e is HttpRequestException || e is OperationCanceledException || e is JsonException || e is FormatException || e is InvalidCastException)
+            return 0;
+        }
+
+        /// <summary>The context of a model in a server's list of models, from the field that server uses for it; 0 if none.</summary>
+        public static int ContextOf(JToken models, string model)
+        {
+            var entries = (models as JObject)?["data"] as JArray ?? models as JArray;
+            var entry = entries?.OfType<JObject>().FirstOrDefault(m => string.Equals((string)m["id"], model, StringComparison.OrdinalIgnoreCase));
+            if (entry == null) return 0;
+            foreach (var path in new[] { "loaded_context_length", "context_length", "max_model_len", "context_window", "max_context_length", "max_input_tokens", "top_provider.context_length" })
             {
-                return 0;
+                var value = entry.SelectToken(path);
+                if (value != null && (value.Type == JTokenType.Integer || value.Type == JTokenType.Float) && (long)value > 0) return (int)Math.Min((long)value, int.MaxValue);
             }
+            return 0;
         }
 
         /// <summary>
@@ -148,7 +173,7 @@ namespace DilanCodeVS.Core.Agent
                 var name = Path.Combine(folder, DateTime.Now.ToString("HHmmss.fff") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6));
                 File.WriteAllText(name + ".request.json", request.ToString());
                 if (_settings.Kind == ProviderKind.OpenAICompatible)
-                    File.WriteAllText(name + ".openai.json", OpenAITranslator.ToOpenAI(request, false).ToString());
+                    File.WriteAllText(name + ".openai.json", OpenAIBody(request).ToString());
                 return name;
             }
             catch (Exception) { return null; }
@@ -185,6 +210,27 @@ namespace DilanCodeVS.Core.Agent
             return string.Concat(message["content"].Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
         }
 
+        /// <summary>
+        /// The effort chosen in the panel (low, medium, high, xhigh, max; empty: the server's default), sent to OpenAI-compatible
+        /// servers as reasoning_effort. Reasoning models (gpt-oss, o-series, Qwen, Gemma in LM Studio) take low, medium and high.
+        /// </summary>
+        public string Effort { get; set; }
+
+        // The server said it does not know reasoning_effort (a model that does not reason): it is not sent again.
+        private bool _effortRejected;
+
+        /// <summary>The reasoning_effort for an effort of the panel: xhigh and max are high, the most the servers take; null: none.</summary>
+        public static string ReasoningEffort(string effort)
+        {
+            switch ((effort ?? "").Trim().ToLowerInvariant())
+            {
+                case "low": return "low";
+                case "medium": return "medium";
+                case "high": case "xhigh": case "max": return "high";
+                default: return null;
+            }
+        }
+
         /// <summary>Waits before each new attempt when the server is busy or limits the requests (429, 502, 503, 529).</summary>
         public TimeSpan[] RetryDelays { get; set; } = { TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60) };
 
@@ -208,6 +254,13 @@ namespace DilanCodeVS.Core.Agent
                 var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 var retryAfter = response.Headers.RetryAfter?.Delta;
                 response.Dispose();
+                // Not every model reasons: without reasoning_effort, the same request again.
+                if (status == 400 && !_effortRejected && SendsEffort && (text ?? "").IndexOf("reasoning", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    _effortRejected = true;
+                    attempt--;
+                    continue;
+                }
                 var busy = status == 429 || status == 502 || status == 503 || status == 529;
                 if (!busy || attempt >= RetryDelays.Length) throw new ModelException(status, ErrorMessage(text) ?? response.ReasonPhrase);
                 var wait = retryAfter is TimeSpan after && after > TimeSpan.Zero ? (after > TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : after) : RetryDelays[attempt];
@@ -223,17 +276,29 @@ namespace DilanCodeVS.Core.Agent
         private bool IsLocalServer =>
             Uri.TryCreate(_settings.BaseUrl ?? "", UriKind.Absolute, out var uri) && (uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
 
-        private HttpRequestMessage Build(JObject request)
+        private bool SendsEffort => !_effortRejected && _settings.Kind == ProviderKind.OpenAICompatible && ReasoningEffort(Effort) != null;
+
+        /// <summary>The body sent to an OpenAI-compatible server, also for the dump: what is written is what is sent.</summary>
+        private JObject OpenAIBody(JObject request)
         {
-            HttpRequestMessage http;
             var noThinking = (bool?)request[NoThinking] == true;
             if (noThinking) { request = (JObject)request.DeepClone(); request.Remove(NoThinking); }
+            var body = OpenAITranslator.ToOpenAI(request, ProviderSettings.OpenAIBase(_settings.BaseUrl).IndexOf("openai.com", StringComparison.OrdinalIgnoreCase) >= 0);
+            // Gemma 4 thinks 80 s before a three-line suggestion; with this it answers in about 3 s.
+            if (noThinking && IsLocalServer) body["reasoning_effort"] = "none";
+            else if (!noThinking && SendsEffort) body["reasoning_effort"] = ReasoningEffort(Effort);
+            return body;
+        }
+
+        private HttpRequestMessage Build(JObject request)
+        {
+            var original = request;
+            HttpRequestMessage http;
+            if ((bool?)request[NoThinking] == true) { request = (JObject)request.DeepClone(); request.Remove(NoThinking); }
             if (_settings.Kind == ProviderKind.OpenAICompatible)
             {
                 var baseUrl = ProviderSettings.OpenAIBase(_settings.BaseUrl);
-                var body = OpenAITranslator.ToOpenAI(request, baseUrl.IndexOf("openai.com", StringComparison.OrdinalIgnoreCase) >= 0);
-                // Gemma 4 thinks 80 s before a three-line suggestion; with this it answers in about 3 s.
-                if (noThinking && IsLocalServer) body["reasoning_effort"] = "none";
+                var body = OpenAIBody(original);
                 http = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/chat/completions")
                 {
                     Content = new StringContent(body.ToString(Formatting.None), Encoding.UTF8, "application/json"),

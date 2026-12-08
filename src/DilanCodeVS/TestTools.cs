@@ -34,13 +34,13 @@ namespace DilanCodeVS
             new IdeTool("runTests",
                 "Run unit tests. filter: a test name fragment, or several separated by | (\"OrderTests|Checkout_applies_discount\"). For each failure: " +
                 "message, stack trace, failsAt (the line of the solution's code where it fails), sourceFrames, and changedInBranch (which of those " +
-                "places the current branch changed: the likely culprits, with the commits) and otherChangesInBranch (the other code the branch changed, " +
+                "places the branch or the local changes not committed yet changed: the likely culprits, with the commits, or [not committed yet: staged / not staged]) and otherChangesInBranch (the other code the branch changed, " +
                 "where the code under test is when an assertion fails). repeat runs them up to N times and stops at the first failure (flaky tests).",
                 false, (a, ct) => RunTestsAsync((string)a["projectName"], (string)a["filter"], (int?)a["repeat"] ?? 1, ct),
                 "projectName:string", "filter:string", "repeat:integer"),
             new IdeTool("branchChanges",
                 "What the current git branch changed: commits since it left the base branch (origin/main, master... or baseBranch) and the changed " +
-                "files with their changed lines, including uncommitted changes. With filePath, the diff of that file. Use it to find which change " +
+                "files with their changed lines, including the changes not committed yet (staged, not staged and new files, each marked). With filePath, the diff of that file. Use it to find which change " +
                 "broke a test or a build.",
                 true, (a, ct) => BranchChangesAsync((string)a["baseBranch"], (string)a["filePath"], ct),
                 "baseBranch:string", "filePath:string"),
@@ -387,7 +387,11 @@ namespace DilanCodeVS
                 }
                 if (branch != null) report["branch"] = (string.IsNullOrEmpty(branch.Branch) || branch.Branch == "HEAD" ? "" : branch.Branch + " against ") + branch.Base
                                                        + (branch.Commits.Count > 0 ? $", {branch.Commits.Count} commit(s)" : "")
-                                                       + $", {branch.Files.Count + branch.Untracked.Count} changed file(s): call branchChanges for the details";
+                                                       + $", {branch.Files.Count + branch.Untracked.Count} changed file(s)"
+                                                       + (branch.Local.Count + branch.Untracked.Count > 0
+                                                           ? $", of them {branch.Local.Count} with changes not committed yet ({branch.Local.Count(l => l.Value != "not staged")} staged) and {branch.Untracked.Count} new"
+                                                           : ", nothing left to commit")
+                                                       + ": call branchChanges for the details";
             }
             if (report != null && _explorerNote != null) report["testExplorer"] = _explorerNote;
             _explorerNote = null;
@@ -541,7 +545,29 @@ namespace DilanCodeVS
             if (debugOutput.Type == JTokenType.String) state["debugOutput"] = debugOutput;
             if (debugOutput.Type == JTokenType.String && Core.Cli.GoogleTestReport.RanNothing((string)debugOutput))
                 state["note"] = "No test matched the filter, so no breakpoint was hit. Filter by the test's name as listTests gives it (Google Test: Suite.Name).";
+            else if (await MissedBreakpointsAsync((string)debugOutput ?? "", ct) is string missed) state["note"] = missed;
             return state;
+        }
+
+        /// <summary>
+        /// When a test ran to the end under the debugger without stopping and without the tracepoints logging anything:
+        /// why that happens, or a model sets the same breakpoints again and again.
+        /// </summary>
+        private async System.Threading.Tasks.Task<string> MissedBreakpointsAsync(string debugOutput, CancellationToken ct)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            var points = new List<(string File, int Line, string Message)>();
+            foreach (Breakpoint breakpoint in _dte.Debugger.Breakpoints)
+            {
+                try
+                {
+                    if (!breakpoint.Enabled || string.IsNullOrEmpty(breakpoint.File)) continue;
+                    var message = breakpoint is EnvDTE80.Breakpoint2 two && !two.BreakWhenHit ? two.Message : null;
+                    points.Add((breakpoint.File, breakpoint.FileLine, message));
+                }
+                catch (Exception ex) when (!(ex is OutOfMemoryException)) { }
+            }
+            return TestInvestigation.MissedBreakpoints(points, debugOutput);
         }
 
         /// <summary>The program a C++ project builds in the active configuration (VCProject), or null.</summary>
@@ -674,6 +700,7 @@ namespace DilanCodeVS
             if (debugOutput.Type == JTokenType.String) state["debugOutput"] = debugOutput;
             if (debugOutput.Type == JTokenType.String && Core.Cli.GoogleTestReport.RanNothing((string)debugOutput))
                 state["note"] = "No test matched the filter, so no breakpoint was hit. Filter by the test's name as listTests gives it (Google Test: Suite.Name).";
+            else if (await MissedBreakpointsAsync((string)debugOutput ?? "", ct) is string missed) state["note"] = missed;
             return state;
         }
 
@@ -694,7 +721,16 @@ namespace DilanCodeVS
             // Without changes of spaces or line endings, which hide the real change in a diff of every line.
             var patch = TestInvestigation.Git(diff.Root, "diff", "--no-color", "--no-ext-diff", "--unified=4", "-w", "--ignore-blank-lines", diff.MergeBase, "--", full) ?? "";
             if (!patch.Contains("\n@@")) return "The branch did not change the code of " + full + (diff.Files.ContainsKey(full) ? " (only spaces or line endings)." : ".");
-            if (diff.FileCommits.TryGetValue(full, out var commits) && commits.Count > 0)
+            var committed = diff.FileCommits.TryGetValue(full, out var commits) && commits.Count > 0;
+            if (diff.Local.TryGetValue(full, out var state))
+            {
+                // Which part of the change is not committed yet: with commits too, the diff against the base mixes both.
+                var local = committed ? TestInvestigation.Git(diff.Root, "diff", "--no-color", "--no-ext-diff", "--unified=4", "-w", "--ignore-blank-lines", "HEAD", "--", full) ?? "" : "";
+                if (!committed) patch = "All of this change is not committed yet (" + state + ").\n" + patch;
+                else if (local.Contains("\n@@"))
+                    patch = "Not committed yet (" + state + "), git diff HEAD:\n" + local + "\nThe whole change against the base, committed and not:\n" + patch;
+            }
+            if (committed)
                 patch = "Commits of the branch that changed it (newest first; the message says what was intended):\n  " + string.Join("\n  ", commits) + "\n\n" + patch;
             return patch.Length > 20000 ? patch.Substring(0, 20000) + "\n[diff truncated]" : patch;
         }

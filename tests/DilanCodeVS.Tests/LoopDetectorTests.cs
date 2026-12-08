@@ -213,9 +213,10 @@ namespace DilanCodeVS.Tests
             Assert.Contains("of 32,768 tokens", local.Result.Replace(".", ","));
             Assert.Equal("http://localhost:1234/api/v0/models", Assert.Single(local.Server.Asked));
 
-            var remote = await ContextAsync("https://api.example.com/v1", ProviderKind.OpenAICompatible);   // never asked of a provider that is not local
-            Assert.Contains("of 65,536 tokens", remote.Result.Replace(".", ","));
-            Assert.Empty(remote.Server.Asked);
+            // Another server is asked only for its list of models (it costs nothing), not for LM Studio's.
+            var remote = await ContextAsync("https://api.example.com/v1", ProviderKind.OpenAICompatible);
+            Assert.Contains("of 32,768 tokens", remote.Result.Replace(".", ","));
+            Assert.Equal("https://api.example.com/v1/models", Assert.Single(remote.Server.Asked));
         }
 
         private async Task<(NativeAgentTests.ScriptedModel Model, JObject Result)> RunAsync(Action<NativeAgentTests.ScriptedModel> script, string mode = null)

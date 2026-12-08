@@ -26,9 +26,12 @@ namespace DilanCodeVS
             "uiTree and uiAction drive the app being debugged. In non-SDK-style projects, add new files with addFileToProject. " +
             "An <ide_state> block at the end of a user message shows what the user is doing in Visual Studio (active file, code on screen, mouse, " +
             "problems, build, debugger, output); getIdeState refreshes it and searchCode finds types, members and files like Ctrl+T. " +
-            "For a failing test: runTests gives where it fails (failsAt) and whether the branch changed that code (changedInBranch); branchChanges " +
+            "For a failing test: runTests gives where it fails (failsAt) and whether the branch or the changes not committed yet (staged or not) changed that code (changedInBranch); branchChanges " +
             "shows the branch's commits and changed lines and the diff of a file; debugTest with breakpoints or tracepoints shows the path and the " +
             "values. Decide whether the code or the test is wrong, fix it and run the test again. " +
+            "When a change broke it (the user says so, or a change in the failing path explains the failure), fix it where that change is: correct or undo the part of the change that broke it, keeping what the change was meant to do. Do not touch code the change did not touch, nor the test, unless the change is right and the old expectation is outdated: then say so and why before changing it. " +
+            "The changes not committed yet are git diff HEAD (staged and not staged; git diff alone leaves out the staged ones) and the untracked " +
+            "files of git status; git diff --cached is only what is staged. " +
             "Before each edit, say in one or two sentences what causes the problem and why that change fixes it: it is shown to the user next " +
             "to the change, to decide whether to keep or undo it.";
 
@@ -53,7 +56,7 @@ namespace DilanCodeVS
             "mcp__visualstudio__buildSolution builds with Visual Studio's MSBuild (use it instead of dotnet build). After changing code, build and fix " +
             "the errors before reporting completion.\n" +
             "Failing tests: 1) run them with runTests (filter accepts several names separated by |); each failure " +
-            "says failsAt (the line of the solution's code where it fails) changedInBranch (which of those places the current branch changed) and otherChangesInBranch (the code under test, when an " +
+            "says failsAt (the line of the solution's code where it fails) changedInBranch (which of those places the current branch or the changes not committed yet, staged or not, changed) and otherChangesInBranch (the code under test, when an " +
             "assertion fails, is often there). " +
             "2) Call mcp__visualstudio__branchChanges to see the branch's commits and changed lines, and with filePath the diff of a suspicious file: " +
             "a change of the branch in the failing path is the first suspect, above all when the test itself did not change; compare what its commit " +
@@ -61,6 +64,7 @@ namespace DilanCodeVS
             "clear, debug it: setBreakpoint (or tracepoints with logMessage to capture values without stopping) and debugTest; when it stops, the " +
             "<ide_state> or debugState gives the call stack and the locals, and evaluateExpression inspects more. If the user is already paused in a " +
             "test, start from that state. 5) Decide whether the code or the test is wrong and say why, fix it, and run the tests again until they pass " +
+            "(a change broke it: fix it in that change, correcting or undoing the part that broke it, and leave the code it did not touch and the test as they are) " +
             "(when the branch changed both, the documentation comment, the name of the method and the commit message tell the intended " +
             "behaviour: decide once from them and act, do not go back and forth) " +
             "(also the other tests of the class, to catch regressions). Never run the whole test suite unless the user asks: run the tests " +
@@ -123,6 +127,8 @@ namespace DilanCodeVS
         {
             if (effort == Effort) return;
             Effort = effort;
+            // The built-in agent takes it on the next request; only Claude Code's process has to start again.
+            if (_session is NativeAgentSession native) { native.Effort = effort; _sessionEffort = effort; return; }
             if (Busy) return;
             var old = _session;
             _session = null;
@@ -245,6 +251,11 @@ namespace DilanCodeVS
                     UseWorktree = false;
                     SessionChanged?.Invoke();
                 }
+                // The session changes the mode itself (an approved plan leaves plan mode): a session started again
+                // later (after an error, "continue") must not go back to plan mode.
+                if ((string)message["type"] == "system" && ((string)message["subtype"] == "status" || init) && message["permissionMode"] is JValue mode
+                    && !string.IsNullOrEmpty((string)mode))
+                    Mode = (string)mode;
                 Track(message);
                 if (_package.Options.ShowShellOutput) _package.Run(() => _shell.ShowAsync(message));
                 _post("cli", new { message });
@@ -300,6 +311,7 @@ namespace DilanCodeVS
                 Provider = provider,
                 WorkingDirectory = WorkingDirectory ?? folder,
                 PermissionMode = Mode,
+                Effort = Effort,
                 ResumeSessionId = SessionId,
                 ForkSession = ForkNext,
                 CreateWorktree = UseWorktree,

@@ -145,6 +145,62 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public async Task A_copy_of_a_source_in_the_build_folder_is_not_taken_for_the_source()
+        {
+            var context = Context(Solution());
+            // The same relative path exists in the build folder, but that file is not part of the solution.
+            var copy = Write(@"buildDebug\src\calc\Calc.cpp", "// an old copy\n");
+            var source = Path.Combine(_root, @"src\calc\Calc.cpp");
+
+            var read = await Run("Read", new JObject { ["file_path"] = @"src\calc\Calc.cpp" }, context);
+            Assert.Contains("the bug", read.Text);
+            Assert.Contains("not a file of the solution", read.Text);
+
+            var input = new JObject { ["filePath"] = @"src\calc\Calc.cpp", ["line"] = 5 };
+            Assert.Contains("not a file of the solution", BuiltinTools.RepairFilePath(input, context));
+            Assert.Equal(source, (string)input["filePath"]);
+
+            var edit = await Run("Edit", new JObject { ["file_path"] = @"src\calc\Calc.cpp", ["old_string"] = "a + b + 1", ["new_string"] = "a + b" }, context);
+            Assert.False(edit.IsError, edit.Text);
+            Assert.Contains("return a + b;", File.ReadAllText(source));
+            Assert.Equal("// an old copy\n", File.ReadAllText(copy));
+
+            // A file of the solution given relative to the build folder is itself, and a file that is only there is read as it is.
+            Assert.Null(BuiltinTools.SolutionFileFor(context, "CMakeFiles/generate.stamp", Path.Combine(Build, @"CMakeFiles\generate.stamp")));
+            Assert.Null(BuiltinTools.SolutionFileFor(context, source, source));
+        }
+
+        [Fact]
+        public void A_test_that_never_reached_the_breakpoints_says_why()
+        {
+            var points = new[] { (@"C:\src\Generate.cpp", 78, (string)null), (@"C:\src\Generate.cpp", 294, "Hit the check {code}") };
+
+            var note = TestInvestigation.MissedBreakpoints(points, "The program '[33424] Tests.exe' has exited with code 1 (0x1).");
+            Assert.Contains("Generate.cpp:78, Generate.cpp:294", note);
+            Assert.Contains("another process", note);
+            Assert.Null(TestInvestigation.MissedBreakpoints(points, "Hit the check 3\nThe program has exited"));   // the tracepoint logged
+            Assert.Null(TestInvestigation.MissedBreakpoints(new (string, int, string)[0], ""));
+        }
+
+        [Fact]
+        public void The_warnings_of_Test_Explorer_are_left_out_of_the_output()
+        {
+            var lines = new[]
+            {
+                "   at System.Environment.get_StackTrace()",
+                "   at Microsoft.VisualStudio.TestWindow.Data.TestsService.GetTestsAsEnumerableAsync()",
+                "========== Starting test run ==========",
+                "Running 1 tests...",
+                "The following stack trace contains a ITestsService.GetTestsAsEnumerableAsync() which is a performance intensive operation.",
+                "Stack trace:    at System.Environment.GetStackTrace(Exception e, Boolean needFileInfo)",
+                "   at Microsoft.VisualStudio.TestWindow.Data.TestsService.GetTestsAsEnumerableAsync()",
+                "========== Test run finished: 1 Tests (0 Passed, 1 Failed, 0 Skipped) run in 2,4 sec ==========",
+            };
+
+            Assert.Equal(new[] { lines[2], lines[3], lines[7] }, DebuggerText.WithoutStackTraceWarnings(lines).ToArray());
+        }
+
+        [Fact]
         public void A_Google_Test_report_gives_the_failures_with_the_place_as_a_stack_frame()
         {
             var xml = "<testsuites tests=\"3\"><testsuite name=\"CalculatorTest\">" +

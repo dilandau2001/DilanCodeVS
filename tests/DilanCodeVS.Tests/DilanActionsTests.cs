@@ -33,6 +33,8 @@ namespace DilanCodeVS.Tests
                 Assert.Contains(step, investigate);
             Assert.Contains("setClipboard", DilanAction.WriteCommitMessage.Prompt());               // shown and copied: one command
             Assert.Contains("reportFindings", DilanAction.ReviewChanges.Prompt());                  // in the Error List: one command
+            Assert.Contains("git diff HEAD", DilanAction.ReviewChanges.Prompt());                   // staged changes too, not only git diff
+            Assert.Contains("git diff --cached", DilanAction.WriteCommitMessage.Prompt());          // the message is for what will be committed
         }
 
         [Fact]

@@ -35,6 +35,8 @@ namespace DilanCodeVS.Core.Providers
         public string CaCertificateFile { get; set; } = "";
         /// <summary>Token limit of each reply; 0: what Claude Code asks for. Servers with a small context need it.</summary>
         public int MaxOutputTokens { get; set; }
+        /// <summary>Tokens the model takes in a request (its context window); 0: asked of the server, or a default.</summary>
+        public int ContextWindow { get; set; }
 
         /// <summary>Server name, to exclude it from the proxy.</summary>
         public string ServerHost => Uri.TryCreate(BaseUrl, UriKind.Absolute, out var uri) ? uri.Host : null;

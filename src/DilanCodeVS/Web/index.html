@@ -63,7 +63,7 @@
       </select>
       <select id="providerSelect" title="Provider (configure them in Settings)"></select>
       <select id="model" title="Model of the provider"><option value="">Default model</option></select>
-      <select id="effort" title="How much the model thinks before answering. More effort: better answers for hard problems, slower and more quota.">
+      <select id="effort" title="How much the model thinks before answering. More effort: better answers for hard problems, slower and more quota. With Claude it is Claude Code's effort; with other providers it is sent as reasoning_effort (low, medium, high; Very high and Max are high) to the models that reason (gpt-oss, Qwen, Gemma...).">
         <option value="">Default effort</option>
         <option value="low">Low</option>
         <option value="medium">Medium</option>

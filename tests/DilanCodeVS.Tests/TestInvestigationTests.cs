@@ -110,6 +110,57 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public void The_changes_not_committed_yet_staged_or_not_are_marked()
+        {
+            if (TestInvestigation.Git(_folder, "--version") == null) return; // git not installed
+            string Git(params string[] args) => TestInvestigation.Git(_folder, new[] { "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false" }.Concat(args).ToArray());
+            Git("init", "-q", "-b", "main");
+            var body = string.Join("\n", Enumerable.Range(1, 30).Select(i => "line " + i)) + "\n";
+            var orders = Write(@"src\Orders.cs", body);
+            var tax = Write(@"src\Tax.cs", body);
+            var price = Write(@"src\Price.cs", body);
+            Git("add", "-A");
+            Git("commit", "-q", "-m", "base");
+            Git("checkout", "-q", "-b", "feature");
+            File.WriteAllText(orders, body.Replace("line 3\n", "line 3 committed\n"));
+            Git("commit", "-q", "-am", "discount");
+            File.WriteAllText(orders, File.ReadAllText(orders).Replace("line 25", "line 25 staged"));
+            Git("add", "src/Orders.cs");
+            File.WriteAllText(tax, body.Replace("line 10", "line 10 not staged"));
+            File.WriteAllText(price, body.Replace("line 5", "line 5 staged"));
+            Git("add", "src/Price.cs");
+            File.WriteAllText(price, File.ReadAllText(price).Replace("line 20", "line 20 not staged"));
+            Write(@"src\New.cs", "class N {}\n");
+
+            var diff = TestInvestigation.BranchChanges(_folder);
+            var full = Path.GetFullPath(orders);
+
+            Assert.Equal("staged", diff.Local[full]);
+            Assert.Equal("not staged", diff.Local[Path.GetFullPath(tax)]);
+            Assert.Equal("staged and not staged", diff.Local[Path.GetFullPath(price)]);
+            Assert.Equal(" [not committed yet: staged]", diff.LocalNote(full, 25));
+            Assert.Equal(" [the file also has changes not committed yet (staged)]", diff.LocalNote(full, 3));
+            Assert.Equal(" [new file, not in git yet]", diff.LocalNote(Path.Combine(_folder, @"src\New.cs")));
+            var summary = TestInvestigation.Describe(diff);
+            Assert.Contains("file(s) with changes not committed yet", summary);
+            Assert.Contains("by ", summary.Split('\n').First(l => l.Contains("Orders.cs")));
+            Assert.Contains("[not committed yet: staged, lines 25]", summary);
+            Assert.Contains(@"src\Tax.cs (+1 -1) lines 10 [not committed yet: not staged]", summary);
+
+            var report = new JObject
+            {
+                ["failed"] = 1,
+                ["failures"] = new JArray(new JObject { ["test"] = "T", ["message"] = "boom", ["stackTrace"] = $"   at Shop.Orders.Run() in {orders}:line 25" }),
+            };
+            TestInvestigation.Annotate(report, _folder, diff);
+            var failure = report["failures"][0];
+            Assert.Contains("this line changed", failure["changedInBranch"][0].ToString());
+            Assert.Contains("[not committed yet: staged]", failure["changedInBranch"][0].ToString());
+            Assert.Contains("Tax.cs lines 10 [not committed yet: not staged]", (string)failure["otherChangesInBranch"]);
+            Assert.Contains("git diff HEAD", (string)failure["localChanges"]);
+        }
+
+        [Fact]
         public void An_assertion_in_a_resaved_test_points_to_the_code_the_branch_changed_and_its_commit()
         {
             if (TestInvestigation.Git(_folder, "--version") == null) return; // git not installed

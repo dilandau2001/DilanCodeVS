@@ -18,6 +18,26 @@ namespace DilanCodeVS.Core.Agent
         /// <summary>Whether a line of the Debug pane only says that a module was loaded or a thread ended.</summary>
         public static bool IsNoise(string line) => line != null && Noise.IsMatch(line);
 
+        /// <summary>
+        /// The lines of an Output pane without the warnings Visual Studio writes with a whole stack trace when an extension asks
+        /// Test Explorer for its tests ("…GetTestsAsEnumerableAsync() which is a performance intensive operation"): Dilan's own
+        /// questions, which hide the output of the tests.
+        /// </summary>
+        public static IEnumerable<string> WithoutStackTraceWarnings(IEnumerable<string> lines)
+        {
+            var inWarning = false;
+            foreach (var line in lines)
+            {
+                var trimmed = line.TrimStart();
+                if (line.IndexOf("performance intensive operation", StringComparison.OrdinalIgnoreCase) >= 0) { inWarning = true; continue; }
+                if (inWarning && (trimmed.StartsWith("at ", StringComparison.Ordinal) || trimmed.StartsWith("Stack trace:", StringComparison.Ordinal))) continue;
+                // A stack trace written on its own (System.Environment.get_StackTrace() first) is part of the same warnings.
+                if (trimmed.StartsWith("at System.Environment.get_StackTrace()", StringComparison.Ordinal)) { inWarning = true; continue; }
+                inWarning = false;
+                yield return line;
+            }
+        }
+
         /// <summary>The lines of the Debug pane without module loads and thread exits.</summary>
         public static IEnumerable<string> WithoutNoise(IEnumerable<string> lines) => lines.Where(l => !IsNoise(l));
 

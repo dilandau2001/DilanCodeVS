@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -46,6 +46,8 @@ namespace DilanCodeVS.Core.Agent
         public bool UseHooks { get; set; } = true;
         /// <summary>Tokens of context of the model; 0: 65536. The conversation is summarized at 75%.</summary>
         public int ContextWindow { get; set; }
+        /// <summary>How much the model reasons: low, medium, high, xhigh or max (empty: the server's default). Sent as reasoning_effort.</summary>
+        public string Effort { get; set; }
         /// <summary>
         /// Offer only the essential tools at first and the others by domain, when the model asks for them with
         /// LoadTools (debugger, code, testing...). A model starts with a dozen tools instead of fifty.
@@ -93,6 +95,14 @@ namespace DilanCodeVS.Core.Agent
         private readonly JObject _totals = new JObject { ["input_tokens"] = 0, ["output_tokens"] = 0 };
         private AgentExtensions _extensions = new AgentExtensions();
         private ModelClient _client;
+
+        /// <summary>The effort of the next requests: it changes without starting the conversation again.</summary>
+        public string Effort
+        {
+            get => _options.Effort;
+            set { _options.Effort = value; if (_client != null) _client.Effort = value; }
+        }
+
         private string _sessionId;
         private string _mode;
         private string _model;
@@ -139,7 +149,28 @@ namespace DilanCodeVS.Core.Agent
         /// <summary>Context the local server loaded the model with (asked at the start of each turn: the user may reload it); 0 if unknown.</summary>
         private int _loadedContext;
 
-        private int ContextWindow => _options.ContextWindow > 0 ? _options.ContextWindow : _loadedContext > 0 ? _loadedContext : 65536;
+        /// <summary>
+        /// The model's window: set for the session, set in the provider, said by the server, or a default (a local server is
+        /// usually loaded with little context; a company or cloud server has more).
+        /// </summary>
+        private int ContextWindow =>
+            _options.ContextWindow > 0 ? _options.ContextWindow
+            : _options.Provider?.ContextWindow > 0 ? _options.Provider.ContextWindow
+            : _loadedContext > 0 ? _loadedContext
+            : IsLocal(_options.Provider?.BaseUrl) ? 65536 : 128000;
+
+        private static bool IsLocal(string baseUrl) =>
+            Uri.TryCreate(baseUrl ?? "", UriKind.Absolute, out var uri) && (uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// What the conversation takes of the window now, as the summary decides it: the larger of what the server counted for the
+        /// last request and the estimate from the text (a server may not count it), plus the answer.
+        /// </summary>
+        private int ContextUsed(JObject answer = null) =>
+            Measured(Sent()) + ((int?)answer?["usage"]?["output_tokens"] ?? 0);
+
+        /// <summary>The request as it is sent now: with the tools the model is offered, not all of them (the others are not sent).</summary>
+        private JObject Sent() => Request(OfferedTools(Tools));
 
         /// <summary>The tools of the session: the given ones, WebFetch and the others, Skill, Task and those of the MCP servers.</summary>
         private IReadOnlyList<AgentTool> Tools
@@ -168,7 +199,7 @@ namespace DilanCodeVS.Core.Agent
 
         public void Start()
         {
-            _client = new ModelClient(_options.Provider, _options.Handler);
+            _client = new ModelClient(_options.Provider, _options.Handler) { Effort = _options.Effort };
             // Like Claude Code: the chat says that the server is busy and when it tries again.
             _client.Retrying = text => Emit(new JObject { ["type"] = "system", ["subtype"] = "api_retry", ["message"] = text, ["session_id"] = _sessionId });
             _sessionId = !string.IsNullOrEmpty(_options.ResumeSessionId) && !_options.ForkSession ? _options.ResumeSessionId : Guid.NewGuid().ToString();
@@ -331,6 +362,7 @@ namespace DilanCodeVS.Core.Agent
                     var tools = offered.Concat(all.Where(t => offered.All(o => o.Name != t.Name))).ToList();
                     var loop = new LoopDetector();
                     var request = Request(offered);
+                    _sentEstimate = EstimateTokens(request);
                     // After a loop the model said what to do but did not do it: this time it must call a tool.
                     if (forceTool && request["tools"] is JArray offeredTools && offeredTools.Count > 0) request["tool_choice"] = new JObject { ["type"] = "any" };
                     forceTool = false;
@@ -380,6 +412,7 @@ namespace DilanCodeVS.Core.Agent
                         ["message"] = message,
                         // The panel's context meter: this model's window, not Claude's 200k (it summarizes at 75% of it).
                         ["context_window"] = ContextWindow,
+                        ["context_tokens"] = ContextUsed(message),
                         ["session_id"] = _sessionId,
                         ["parent_tool_use_id"] = null,
                         ["uuid"] = assistantId,
@@ -564,13 +597,23 @@ namespace DilanCodeVS.Core.Agent
             public StopTurnException(string message) : base(message) { }
         }
 
-        /// <summary>Tokens the server counted for the last request: the estimate from the text falls short with code and JSON.</summary>
-        private int _lastInputTokens;
+        /// <summary>The estimate from the text of the last request of the conversation, to compare with what the server counted.</summary>
+        private int _sentEstimate;
+
+        /// <summary>Tokens the server counts for each token estimated from the text (code and JSON take more, prose less); 1 until a server says.</summary>
+        private double _ratio = 1;
+
+        /// <summary>The tokens a request takes: the estimate from its text, corrected by what the server counted for the last ones.</summary>
+        private int Measured(JObject request) => (int)(EstimateTokens(request) * _ratio);
 
         private void Count(JObject usage, JObject message)
         {
             var input = (int?)message["usage"]?["input_tokens"] ?? 0;
-            if (input > 0) _lastInputTokens = input;
+            // Only the conversation's own requests: a subagent's have another context.
+            if (input > 0 && usage != null)
+            {
+                if (_sentEstimate > 0) _ratio = Math.Max(0.5, Math.Min(2, (double)input / _sentEstimate));
+            }
             foreach (var key in new[] { "input_tokens", "output_tokens" })
             {
                 var value = (int?)message["usage"]?[key] ?? 0;
@@ -630,7 +673,7 @@ namespace DilanCodeVS.Core.Agent
                 ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = summary }),
                 ["stop_reason"] = "end_turn",
             };
-            Emit(new JObject { ["type"] = "assistant", ["message"] = message, ["session_id"] = _sessionId, ["parent_tool_use_id"] = null, ["uuid"] = id, ["context_window"] = ContextWindow });
+            Emit(new JObject { ["type"] = "assistant", ["message"] = message, ["session_id"] = _sessionId, ["parent_tool_use_id"] = null, ["uuid"] = id, ["context_window"] = ContextWindow, ["context_tokens"] = ContextUsed() });
             // The history keeps user and assistant turns alternating.
             if (endsWithAssistant) AddMessage(new JObject { ["role"] = "user", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = ask }) }, Guid.NewGuid().ToString());
             AddMessage(new JObject { ["role"] = "assistant", ["content"] = message["content"] }, id);
@@ -881,6 +924,28 @@ namespace DilanCodeVS.Core.Agent
 
         // ---------- tools and permissions ----------
 
+        /// <summary>
+        /// The tool a name means: the same name, or written as the instructions and the answers of other tools call it
+        /// ("searchCode" for "mcp__visualstudio__searchCode"), with another case, or with a prefix some models add
+        /// ("functions.Read", "visualstudio.searchCode"); null when it is none or could be more than one.
+        /// </summary>
+        internal static string ResolveToolName(string name, IEnumerable<string> available)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            var names = available.ToList();
+            if (names.Contains(name)) return name;
+            var bare = name.Trim();
+            var dot = bare.LastIndexOf('.');
+            if (dot >= 0) bare = bare.Substring(dot + 1);
+            var slash = bare.LastIndexOf("__", StringComparison.Ordinal);
+            if (slash >= 0) bare = bare.Substring(slash + 2);
+            string Short(string full) { var i = full.LastIndexOf("__", StringComparison.Ordinal); return i >= 0 ? full.Substring(i + 2) : full; }
+            var matches = names.Where(n => string.Equals(n, bare, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count == 0) matches = names.Where(n => string.Equals(Short(n), bare, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count > 1) matches = matches.Where(n => n == bare || Short(n) == bare).ToList();
+            return matches.Count == 1 ? matches[0] : null;
+        }
+
         private async Task<JObject> RunToolAsync(JObject call, IReadOnlyList<AgentTool> tools, string parentId, CancellationToken ct)
         {
             var id = (string)call["id"];
@@ -896,8 +961,11 @@ namespace DilanCodeVS.Core.Agent
 
             if (input["_invalid_json"] != null) return Reply("The tool input was not valid JSON. Call the tool again with a JSON object.", true);
             if (name == ExitPlanTool && parentId == null) return await ExitPlanAsync(input, Reply, ct).ConfigureAwait(false);
-            var tool = tools.FirstOrDefault(t => t.Name == name);
+            // Models call a tool by the name the instructions use ("searchCode" for mcp__visualstudio__searchCode, "functions.Read").
+            var resolved = ResolveToolName(name, tools.Select(t => t.Name));
+            var tool = resolved == null ? null : tools.FirstOrDefault(t => t.Name == resolved);
             if (tool == null) return Reply($"Unknown tool {name}. Available: {string.Join(", ", tools.Select(t => t.Name))}.", true);
+            name = tool.Name;
             var domainOfTool = ToolDomains.Of(name);
             lock (_loadedDomains)
             {
@@ -1220,7 +1288,7 @@ namespace DilanCodeVS.Core.Agent
                     return (true, await CompactIfNeededAsync(true, ct).ConfigureAwait(false) ? "Conversation summarized." : "There is nothing to summarize yet.");
                 case "context":
                     // What the server counted in the last request, when it is more than the estimate from the text.
-                    var used = Math.Max(EstimateTokens(Request()), _lastInputTokens);
+                    var used = Measured(Sent());
                     return (true, $"About {used:N0} of {ContextWindow:N0} tokens of context are used ({used * 100 / ContextWindow}%). " +
                                   "The conversation is summarized automatically at 75%; /compact does it now.");
                 case "cost":
@@ -1325,11 +1393,11 @@ namespace DilanCodeVS.Core.Agent
             var midTurn = overflow || stuck != null;
             // Going round in circles: only the last step stays, so the model starts again from a clean summary.
             var keep = stuck != null ? 0 : ContextWindow * (overflow ? 15 : 30) / 100;
-            var full = Request();
+            var full = Sent();
             lock (_gate)
             {
                 if (_messages.Count < 2) return false;
-                var used = Math.Max(EstimateTokens(full), _lastInputTokens);
+                var used = Measured(full);
                 if (!force && !midTurn && used < ContextWindow * 3 / 4) return false;
                 int start;
                 if (force) start = _messages.Count;
@@ -1402,9 +1470,9 @@ namespace DilanCodeVS.Core.Agent
                     _messages.Add(new JObject { ["role"] = "user", ["content"] = new JArray(note) });
                     _messages.Add(new JObject { ["role"] = "assistant", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = "Understood. I will continue from the summary." }) });
                 }
-                _lastInputTokens = 0;
             }
-            Emit(new JObject { ["type"] = "system", ["subtype"] = "compact_boundary", ["session_id"] = _sessionId });
+            // What is left after the summary, for the meter (it would show nothing until the next answer).
+            Emit(new JObject { ["type"] = "system", ["subtype"] = "compact_boundary", ["session_id"] = _sessionId, ["context_tokens"] = ContextUsed(), ["context_window"] = ContextWindow });
             return true;
         }
 
@@ -1585,7 +1653,7 @@ namespace DilanCodeVS.Core.Agent
                     return new JObject { ["response"] = answer, ["synthetic"] = false };
                 }
                 case "get_context_usage":
-                    return new JObject { ["totalTokens"] = EstimateTokens(Request()), ["maxTokens"] = ContextWindow };
+                    return new JObject { ["totalTokens"] = Measured(Sent()), ["maxTokens"] = ContextWindow };
                 case "get_usage":
                     lock (_gate) return new JObject { ["session"] = _totals.DeepClone(), ["model"] = _model, ["engine"] = "native" };
                 case "stop_task":

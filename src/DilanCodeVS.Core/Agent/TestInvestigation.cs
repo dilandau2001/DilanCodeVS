@@ -34,6 +34,23 @@ namespace DilanCodeVS.Core.Agent
         public string Root { get; set; }
         /// <summary>The current branch (HEAD when detached).</summary>
         public string Branch { get; set; }
+        /// <summary>The tracked files with changes not committed yet: "staged", "not staged" or "staged and not staged".</summary>
+        public Dictionary<string, string> Local { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>The line ranges (current text) not committed yet, staged or not: git diff HEAD.</summary>
+        public Dictionary<string, List<(int Start, int Count)>> LocalLines { get; } = new Dictionary<string, List<(int, int)>>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Whether a change of a file (or of a line, when given) is not committed yet, for the model: " [not committed yet: staged]",
+        /// " [new file, not in git yet]", " [the file also has changes not committed yet (not staged)]" or "".
+        /// </summary>
+        public string LocalNote(string file, int? line = null)
+        {
+            if (Untracked.Any(u => string.Equals(u, file, StringComparison.OrdinalIgnoreCase))) return " [new file, not in git yet]";
+            if (!Local.TryGetValue(file, out var state)) return "";
+            if (line == null || (LocalLines.TryGetValue(file, out var ranges) && ranges.Any(r => line >= r.Start - 3 && line < r.Start + Math.Max(1, r.Count) + 3)))
+                return " [not committed yet: " + state + "]";
+            return " [the file also has changes not committed yet (" + state + ")]";
+        }
 
         /// <summary>Whether a line (1-based) of a file was changed in the branch: "changed", "near" (within 3 lines), "file" (elsewhere in the file) or null.</summary>
         public string Touches(string file, int line)
@@ -149,8 +166,23 @@ namespace DilanCodeVS.Core.Agent
             }
             foreach (var line in (Git(root, "ls-files", "--others", "--exclude-standard") ?? "").Split('\n'))
                 if (FullPath(root, line) is string untracked) diff.Untracked.Add(untracked);
+
+            // What is not committed yet, staged or not: a local change is the first suspect, and git diff alone leaves out the staged ones.
+            var staged = GitNames(Git(root, "diff", "--cached", "--name-only", "--no-renames", "-w", "--ignore-blank-lines"), root);
+            var unstaged = GitNames(Git(root, "diff", "--name-only", "--no-renames", "-w", "--ignore-blank-lines"), root);
+            foreach (var file in staged.Union(unstaged, StringComparer.OrdinalIgnoreCase))
+                diff.Local[file] = staged.Contains(file) && unstaged.Contains(file) ? "staged and not staged" : staged.Contains(file) ? "staged" : "not staged";
+            if (diff.Local.Count > 0)
+            {
+                var local = new BranchDiff { Root = root };
+                ParseUnifiedDiff(Git(root, "diff", "--no-color", "--no-ext-diff", "--no-renames", "--unified=0", "-w", "--ignore-blank-lines", "HEAD") ?? "", root, local);
+                foreach (var file in local.Files) diff.LocalLines[file.Key] = file.Value;
+            }
             return diff;
         }
+
+        private static HashSet<string> GitNames(string text, string root) =>
+            new HashSet<string>((text ?? "").Split('\n').Select(n => FullPath(root, n)).Where(n => n != null), StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// The full path of a name git printed, relative to the repository; null if it is not a valid path (git may quote
@@ -242,6 +274,13 @@ namespace DilanCodeVS.Core.Agent
             if (diff.Commits.Count > 0) text.Append("Commits of the branch (newest first):\n  ").Append(string.Join("\n  ", diff.Commits)).Append('\n');
             var files = diff.Files.Keys.Concat(diff.Untracked).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (files.Count == 0) { text.Append("No changes."); return text.ToString(); }
+            // The changes not committed yet first: they are the newest, and the first suspects.
+            bool IsLocal(string f) => diff.Local.ContainsKey(f) || diff.Untracked.Contains(f, StringComparer.OrdinalIgnoreCase);
+            files = files.OrderBy(f => IsLocal(f) ? 0 : 1).ToList();
+            var local = files.Count(IsLocal);
+            if (local > 0)
+                text.Append(local).Append(" file(s) with changes not committed yet (marked [not committed yet: staged / not staged] or new): they are part of ")
+                    .Append("what the tests run, and git diff HEAD shows them (git diff alone leaves out the staged ones).\n");
             text.Append("Changed files (committed in the branch or not yet committed):\n");
             foreach (var file in files.Take(maxFiles))
             {
@@ -255,6 +294,14 @@ namespace DilanCodeVS.Core.Agent
                 else if (!diff.Untracked.Contains(file, StringComparer.OrdinalIgnoreCase)) text.Append(" only spaces or line endings");
                 if (diff.FileCommits.TryGetValue(file, out var commits) && commits.Count > 0)
                     text.Append(" by ").Append(string.Join("; ", commits.Take(3))).Append(commits.Count > 3 ? "; …" : "");
+                if (diff.Local.TryGetValue(file, out var state))
+                {
+                    text.Append(" [not committed yet: ").Append(state);
+                    // With commits too, which lines are the local ones.
+                    if (commits != null && commits.Count > 0 && diff.LocalLines.TryGetValue(file, out var localRanges) && localRanges.Count > 0)
+                        text.Append(", lines ").Append(string.Join(", ", localRanges.Take(8).Select(r => r.Count <= 1 ? r.Start.ToString() : $"{r.Start}-{r.Start + r.Count - 1}")));
+                    text.Append(']');
+                }
                 text.Append('\n');
             }
             if (files.Count > maxFiles) text.Append("  … ").Append(files.Count - maxFiles).Append(" more\n");
@@ -279,16 +326,20 @@ namespace DilanCodeVS.Core.Agent
                 failure["sourceFrames"] = new JArray(frames.Select(f => $"{f.Method}  {f.File}:{f.Line}"));
                 if (diff == null) continue;
                 var culprits = frames.Select(f => (f, touch: diff.Touches(f.File, f.Line))).Where(x => x.touch != null)
-                    .Select(x => $"{x.f.File}:{x.f.Line} ({(x.touch == "file" ? "the file changed elsewhere" : x.touch == "near" ? "a few lines from a change" : "this line changed")}){CommitsOf(diff, x.f.File)}")
+                    .Select(x => $"{x.f.File}:{x.f.Line} ({(x.touch == "file" ? "the file changed elsewhere" : x.touch == "near" ? "a few lines from a change" : "this line changed")}){CommitsOf(diff, x.f.File)}{diff.LocalNote(x.f.File, x.f.Line)}")
                     .ToList();
                 // An assertion fails in the test: the code that computed the wrong value is not in the stack trace any more,
                 // so the other changes of the branch (with the commits that made them) are listed too.
                 var inFrames = new HashSet<string>(frames.Select(f => f.File), StringComparer.OrdinalIgnoreCase);
                 var changed = diff.Files.Where(f => f.Value.Count > 0).Select(f => f.Key).Concat(diff.Untracked).Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Where(f => !inFrames.Contains(f) && !f.EndsWith("proj", StringComparison.OrdinalIgnoreCase)).Take(8)
+                    .Where(f => !inFrames.Contains(f) && !f.EndsWith("proj", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(f => diff.Local.ContainsKey(f) || diff.Untracked.Contains(f, StringComparer.OrdinalIgnoreCase) ? 0 : 1).Take(8)
                     .Select(f => Relative(diff.Root, f) + (diff.Files.TryGetValue(f, out var r) && r.Count > 0 ? " lines " + string.Join(", ", r.Take(4).Select(x => x.Count <= 1 ? x.Start.ToString() : $"{x.Start}-{x.Start + x.Count - 1}")) : " (new)")
-                        + CommitsOf(diff, f))
+                        + CommitsOf(diff, f) + (diff.Untracked.Contains(f, StringComparer.OrdinalIgnoreCase) ? "" : diff.LocalNote(f)))
                     .ToList();
+                if (diff.Local.Count > 0 || diff.Untracked.Count > 0)
+                    failure["localChanges"] = "there are changes not committed yet (staged, not staged or new files), marked [not committed yet]: "
+                        + "check them first; git diff HEAD shows them all (git diff alone leaves out the staged ones), branchChanges with filePath one file";
                 if (culprits.Count > 0)
                 {
                     failure["changedInBranch"] = new JArray(culprits);
@@ -297,9 +348,36 @@ namespace DilanCodeVS.Core.Agent
                     continue;
                 }
                 failure["changedInBranch"] = changed.Count == 0
-                    ? "the branch changed nothing"
-                    : "no frame of the stack trace is in code changed by the branch, but the code under test may be: the branch changed " + string.Join("; ", changed);
+                    ? "neither the branch nor the changes not committed yet changed anything"
+                    : "no frame of the stack trace is in code changed by the branch or by the changes not committed yet, but the code under test may be: they changed " + string.Join("; ", changed);
             }
+        }
+
+        /// <summary>
+        /// The note for a test that ran to the end under the debugger: null if no breakpoint is set or a tracepoint logged its
+        /// message (the debugger did reach the code). Otherwise the lines did not run in the test's process.
+        /// </summary>
+        public static string MissedBreakpoints(IEnumerable<(string File, int Line, string Message)> points, string debugOutput)
+        {
+            var list = points.ToList();
+            if (list.Count == 0) return null;
+            debugOutput = debugOutput ?? "";
+            if (list.Any(p => !string.IsNullOrEmpty(p.Message) && debugOutput.IndexOf(TracepointText(p.Message), StringComparison.Ordinal) >= 0)) return null;
+            return "The test ran to the end under the debugger without stopping at any breakpoint, and no tracepoint logged anything ("
+                + string.Join(", ", list.Take(6).Select(p => Path.GetFileName(p.File) + ":" + p.Line)) + (list.Count > 6 ? ", …" : "")
+                + "). Those lines did not run in the test's process: they are not on the path of this test, or the test runs the code in "
+                + "another process (it starts a program and checks its exit code or output: a debugger on the test does not see that "
+                + "program), or the binary is older than the code. Do not set the same breakpoints again: read the test to see how it "
+                + "reaches the code; if it starts another program, debug that program with the same arguments, or read its output and "
+                + "the files it writes.";
+        }
+
+        // A tracepoint message with {expressions} logs their values: the fixed text before the first one is what can be found.
+        private static string TracepointText(string message)
+        {
+            var brace = message.IndexOf('{');
+            var text = (brace >= 0 ? message.Substring(0, brace) : message).Trim();
+            return text.Length >= 3 ? text : message;
         }
 
         private static string Relative(string root, string file) =>

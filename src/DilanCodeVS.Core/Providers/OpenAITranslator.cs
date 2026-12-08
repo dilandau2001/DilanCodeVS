@@ -253,7 +253,8 @@ namespace DilanCodeVS.Core.Providers
             {
                 ["type"] = "message_delta",
                 ["delta"] = new JObject { ["stop_reason"] = OpenAITranslator.StopReason(_finish), ["stop_sequence"] = null },
-                ["usage"] = new JObject { ["output_tokens"] = (int?)_usage?["completion_tokens"] ?? 0 },
+                // What the server counted of the request too: without it the context meter only saw the answers (0-2%).
+                ["usage"] = new JObject { ["input_tokens"] = (int?)_usage?["prompt_tokens"] ?? 0, ["output_tokens"] = (int?)_usage?["completion_tokens"] ?? 0 },
             });
             Emit("message_stop", new JObject { ["type"] = "message_stop" });
             return _events.ToList();

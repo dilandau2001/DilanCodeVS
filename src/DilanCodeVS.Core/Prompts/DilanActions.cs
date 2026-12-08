@@ -51,7 +51,7 @@ namespace DilanCodeVS.Core.Prompts
         public static readonly DilanAction InvestigateTest = new DilanAction("Investigate Why This Test Fails",
             "Investigate why the test {about} fails, as a developer debugging it would. Do not change anything.\n" +
             "1. Run it with runTests: where it fails (failsAt), what it expects and what it gets, and its output.\n" +
-            "2. Find out what changed: whether the code it runs or the test itself was changed by the current branch (changedInBranch, " +
+            "2. Find out what changed: whether the code it runs or the test itself was changed by the local changes not committed yet (staged, not staged or new files: git diff HEAD and git status; git diff alone leaves out the staged ones) or by the commits of the current branch (changedInBranch, " +
             "otherChangesInBranch: when an assertion fails, the code under test is not in the stack trace; branchChanges with the commits and the " +
             "diff of those files) and, if not, the recent history of the lines involved (git log -L or git blame), " +
             "to find the change that altered the behaviour.\n" +
@@ -65,8 +65,9 @@ namespace DilanCodeVS.Core.Prompts
 
         public static readonly DilanAction FixTest = new DilanAction("Run and Fix This Test",
             "Run the test {about}. If it fails, investigate why: where it fails (failsAt), whether the code that fails was " +
-            "changed by the current branch (changedInBranch, branchChanges), and debug it with breakpoints or tracepoints if the cause is " +
-            "not clear. Then fix the cause (the code or the test, whichever is wrong, and say which and why) and run it again until it passes.");
+            "changed by the current branch or by the changes not committed yet, staged or not (changedInBranch, branchChanges, git diff HEAD), and debug it with breakpoints or tracepoints if the cause is " +
+            "not clear. Then fix the cause (the code or the test, whichever is wrong, and say which and why) and run it again until it passes. " +
+            "When a change broke it (the user says so, or a change in the failing path explains the failure), fix it where that change is: correct or undo the part of the change that broke it, keeping what the change was meant to do. Do not touch code the change did not touch, nor the test, unless the change is right and the old expectation is outdated: then say so and why before changing it.");
 
         // ---------- all the tests ----------
 
@@ -97,10 +98,13 @@ namespace DilanCodeVS.Core.Prompts
         // ---------- git ----------
 
         public static readonly DilanAction WriteCommitMessage = new DilanAction("Write Commit Message",
-            "Analyze git status and git diff and write a commit message: show it and copy it to the clipboard with setClipboard. Do not commit.");
+            "Analyze git status and the changes that will be committed (git diff --cached, the staged ones; if nothing is staged, git diff HEAD " +
+            "and the untracked files) and write a commit message: show it and copy it to the clipboard with setClipboard. Do not commit.");
 
+        // git diff alone shows only what is not staged: a change already added with git add would not be reviewed.
         public static readonly DilanAction ReviewChanges = new DilanAction("Review Changes",
-            "Review the uncommitted changes (git diff) for bugs, risks and code that could be improved. Report each problem with reportFindings " +
+            "Review the uncommitted changes, staged and not staged (git diff HEAD, and the untracked files git status lists), for bugs, risks and " +
+            "code that could be improved. Report each problem with reportFindings " +
             "(file, line, severity and explanation), so they appear in the Error List, and summarize at the end. Do not change anything.");
 
         public static readonly DilanAction ResolveConflicts = new DilanAction("Resolve Conflicts",

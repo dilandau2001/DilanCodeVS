@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -33,11 +33,11 @@ namespace DilanCodeVS.Tests
 
         private (NativeAgentSession session, BlockingCollection<JObject> messages) Start(ScriptedModel model, string mode = "default",
             ProviderKind kind = ProviderKind.AnthropicCompatible, int context = 0, string resume = null, bool checkDone = false,
-            HttpMessageHandler handler = null, IEnumerable<AgentTool> extra = null)
+            HttpMessageHandler handler = null, IEnumerable<AgentTool> extra = null, int providerContext = 0)
         {
             var session = new NativeAgentSession(new NativeAgentOptions
             {
-                Provider = new ProviderSettings { Kind = kind, BaseUrl = "http://model.test", Model = "test-model" },
+                Provider = new ProviderSettings { Kind = kind, BaseUrl = "http://model.test", Model = "test-model", ContextWindow = providerContext },
                 WorkingDirectory = _folder,
                 PermissionMode = mode,
                 Home = _home,
@@ -302,6 +302,102 @@ namespace DilanCodeVS.Tests
         }
 
         [Fact]
+        public async Task The_meter_counts_the_whole_conversation()
+        {
+            var model = new ScriptedModel();
+            model.Text("hi");
+            var (session, messages) = Start(model);
+            await session.SendUserTextAsync("hello");
+            var answer = Turn(messages).First(m => (string)m["type"] == "assistant");
+
+            // The instructions and the tools alone take more than a thousand tokens.
+            Assert.True((int)answer["context_tokens"] > 1000, answer["context_tokens"].ToString());
+            // A remote server that does not say its window: a company or cloud model, not a local one's 64k.
+            Assert.Equal(128000, (int)answer["context_window"]);
+        }
+
+        [Fact]
+        public async Task The_meter_follows_what_the_server_counts()
+        {
+            async Task<int> UsedAsync(int charsPerToken)
+            {
+                var model = new ScriptedModel { CharsPerToken = charsPerToken };
+                model.Text("one");
+                model.Text("two");
+                var (session, messages) = Start(model);
+                await session.SendUserTextAsync("hello");
+                Turn(messages);
+                // The second answer is measured with what the server counted for the first request.
+                await session.SendUserTextAsync("again");
+                return (int)Turn(messages).First(m => (string)m["type"] == "assistant")["context_tokens"];
+            }
+            var dense = await UsedAsync(4);
+            var light = await UsedAsync(8);
+            Assert.InRange(light * 2, dense * 9 / 10, dense * 11 / 10);
+        }
+
+        [Theory]
+        [InlineData("mcp__visualstudio__searchCode", "mcp__visualstudio__searchCode")]
+        [InlineData("searchCode", "mcp__visualstudio__searchCode")]
+        [InlineData("SearchCode", "mcp__visualstudio__searchCode")]
+        [InlineData("functions.searchCode", "mcp__visualstudio__searchCode")]
+        [InlineData("visualstudio.searchCode", "mcp__visualstudio__searchCode")]
+        [InlineData("functions.Read", "Read")]
+        [InlineData("read", "Read")]
+        [InlineData("mcp__other__Read", "Read")]
+        [InlineData("runTest", null)]
+        [InlineData("open", null)]
+        [InlineData("", null)]
+        public void A_tool_called_by_its_short_name_is_found(string called, string tool) =>
+            Assert.Equal(tool, NativeAgentSession.ResolveToolName(called,
+                new[] { "Read", "Grep", "mcp__visualstudio__searchCode", "mcp__visualstudio__runTests", "mcp__visualstudio__openFile", "mcp__git__open", "mcp__web__open" }));
+
+        [Fact]
+        public async Task A_tool_called_without_its_prefix_runs()
+        {
+            var searched = new List<string>();
+            var searchCode = new AgentTool("mcp__visualstudio__searchCode", "searchCode", ToolKind.Read, AgentTool.SchemaOf("query:string!"),
+                (i, c, ct) => { searched.Add((string)i["query"]); return Task.FromResult(new ToolResult("Engine.cpp:12 execInternal")); });
+            var model = new ScriptedModel();
+            model.ToolCall("searchCode", new JObject { ["query"] = "execInternal" });
+            model.Text("found");
+            var (session, messages) = Start(model, extra: new[] { searchCode });
+            await session.SendUserTextAsync("where is execInternal?");
+            Turn(messages);
+            Assert.Equal(new[] { "execInternal" }, searched);
+        }
+
+        [Fact]
+        public async Task The_window_set_for_the_provider_is_used()
+        {
+            var model = new ScriptedModel();
+            model.Text("hi");
+            var (session, messages) = Start(model, providerContext: 200000);
+            await session.SendUserTextAsync("hello");
+            Assert.Equal(200000, (int)Turn(messages).First(m => (string)m["type"] == "assistant")["context_window"]);
+        }
+
+        [Fact]
+        public async Task An_openai_server_that_lists_its_window_is_believed()
+        {
+            var model = new ScriptedModel { OpenAI = true, Models = JObject.Parse("{'data':[{'id':'other','max_model_len':4096},{'id':'test-model','max_model_len':32768}]}") };
+            model.Text("hi");
+            var (session, messages) = Start(model, kind: ProviderKind.OpenAICompatible);
+            await session.SendUserTextAsync("hello");
+            Assert.Equal(32768, (int)Turn(messages).First(m => (string)m["type"] == "assistant")["context_window"]);
+        }
+
+        [Theory]
+        [InlineData("{'data':[{'id':'m','loaded_context_length':30208,'max_context_length':262144}]}", 30208)]
+        [InlineData("{'data':[{'id':'m','context_length':200000}]}", 200000)]
+        [InlineData("{'data':[{'id':'m','top_provider':{'context_length':131072}}]}", 131072)]
+        [InlineData("{'data':[{'id':'M','context_window':8192}]}", 8192)]
+        [InlineData("{'data':[{'id':'m','owned_by':'me'}]}", 0)]
+        [InlineData("{'data':[{'id':'x','context_length':1000}]}", 0)]
+        public void The_window_comes_from_the_field_each_server_uses(string models, int window) =>
+            Assert.Equal(window, ModelClient.ContextOf(JObject.Parse(models), "m"));
+
+        [Fact]
         public async Task A_question_answered_without_tools_is_not_checked()
         {
             var model = new ScriptedModel();
@@ -452,8 +548,17 @@ namespace DilanCodeVS.Tests
             public void Text(string text) => _replies.Enqueue(new JObject { ["text"] = text });
             public void ToolCall(string name, JObject input) => _replies.Enqueue(new JObject { ["tool"] = name, ["input"] = input });
 
+            /// <summary>How many characters of a request the server counts as a token.</summary>
+            public int CharsPerToken { get; set; } = 4;
+            /// <summary>The list of models the server gives (GET …/models), or none.</summary>
+            public JObject Models { get; set; }
+
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
+                if (request.Method == HttpMethod.Get)
+                    return Models != null && request.RequestUri.AbsolutePath.EndsWith("/models", StringComparison.Ordinal)
+                        ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Models.ToString(), Encoding.UTF8, "application/json") }
+                        : new HttpResponseMessage(HttpStatusCode.NotFound);
                 lock (Requests)
                 {
                     Urls.Add(request.RequestUri.ToString());
@@ -468,16 +573,17 @@ namespace DilanCodeVS.Tests
                     else if (system.StartsWith("You check whether", StringComparison.Ordinal)) reply = new JObject { ["text"] = Checks.Count > 0 ? Checks.Dequeue() : "DONE" };
                     else reply = _replies.Count > 0 ? _replies.Dequeue() : new JObject { ["text"] = "(script ended)" };
                 }
-                var sse = OpenAI ? OpenAISse(reply) : AnthropicSse(reply);
+                // A server counts about a token for every four characters of the request.
+                var sse = OpenAI ? OpenAISse(reply) : AnthropicSse(reply, body.ToString(Formatting.None).Length / CharsPerToken);
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
             }
 
             private static string Event(JObject data) => "event: " + data["type"] + "\ndata: " + data.ToString(Formatting.None) + "\n\n";
 
-            private static string AnthropicSse(JObject reply)
+            private static string AnthropicSse(JObject reply, int input = 10)
             {
                 var sse = new StringBuilder();
-                sse.Append(Event(new JObject { ["type"] = "message_start", ["message"] = new JObject { ["id"] = "msg_" + Guid.NewGuid().ToString("N"), ["usage"] = new JObject { ["input_tokens"] = 10 } } }));
+                sse.Append(Event(new JObject { ["type"] = "message_start", ["message"] = new JObject { ["id"] = "msg_" + Guid.NewGuid().ToString("N"), ["usage"] = new JObject { ["input_tokens"] = input } } }));
                 if (reply["tool"] != null)
                 {
                     sse.Append(Event(new JObject { ["type"] = "content_block_start", ["index"] = 0, ["content_block"] = new JObject { ["type"] = "tool_use", ["id"] = "toolu_" + Guid.NewGuid().ToString("N"), ["name"] = reply["tool"], ["input"] = new JObject() } }));

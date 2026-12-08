@@ -298,7 +298,11 @@
       const u = message.parent_tool_use_id ? null : message.message.usage;
       // The built-in agent says its model's window (a local model has far less than Claude's 200k).
       if (message.context_window && !message.parent_tool_use_id) tab.window = message.context_window;
-      if (u) {
+      // The built-in agent says what the conversation takes (what it summarizes by); Claude Code, the usage of the request.
+      if (message.context_tokens && !message.parent_tool_use_id) {
+        tab.used = message.context_tokens;
+        if (tab === current) showMeter();
+      } else if (u) {
         tab.used = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) || tab.used;
         if (tab === current) showMeter();
       }
@@ -337,7 +341,12 @@
         if (tab === current) $('mode').value = tab.mode;
       }
       if (message.subtype === 'api_retry') note(tab, message.message || `The model server is busy (${message.error_status || ''}). Trying again (${message.attempt}/${message.max_retries})…`);
-      if (message.subtype === 'compact_boundary') { note(tab, 'Conversation compacted.'); tab.used = 0; showMeter(); }
+      if (message.subtype === 'compact_boundary') {
+        note(tab, 'Conversation compacted.');
+        if (message.context_window) tab.window = message.context_window;
+        tab.used = message.context_tokens || 0;
+        showMeter();
+      }
       if (message.subtype === 'local_command_output' && message.content) assistantText(tab, message.content);
     }
   }
@@ -1113,6 +1122,7 @@
     prompt: m => run(m.text),
     remote: m => {
       if (m.newTab || current.busy) newTab();
+      if (m.effort != null) { current.effort = m.effort; $('effort').value = m.effort; send('setEffort', { tab: current.id, effort: m.effort }); }
       ask(current, m.text, [], true);
     },
     voiceSettings: m => showVoiceSettings(m),

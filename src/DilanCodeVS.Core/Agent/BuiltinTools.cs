@@ -97,7 +97,13 @@ namespace DilanCodeVS.Core.Agent
                 string full;
                 try { full = Resolve(context, value); }
                 catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { continue; }
-                if (File.Exists(full)) { input[key] = full; continue; }
+                if (File.Exists(full))
+                {
+                    var source = SolutionFileFor(context, value, full);
+                    input[key] = source ?? full;
+                    if (source != null) return CopyNote(full, source);
+                    continue;
+                }
                 var candidates = context.SolutionOrNull()?.ByName(value) ?? new List<string>();
                 if (candidates.Count == 0) candidates = FindByName(context, value);
                 var chosen = Unique(candidates, value);
@@ -109,6 +115,26 @@ namespace DilanCodeVS.Core.Agent
         }
 
         // ---------- paths ----------
+
+        /// <summary>
+        /// A relative path that exists in the working folder (a CMake build folder, say) as a file that is not part of the
+        /// solution, while the solution has a file with that same relative path elsewhere: the solution's file is meant. A copy
+        /// in a build folder is not the source, and reading or editing it misleads. Null when the file found is the right one.
+        /// </summary>
+        public static string SolutionFileFor(ToolContext context, string requested, string existing)
+        {
+            var wanted = (requested ?? "").Trim().Trim('"').Replace('/', '\\');
+            if (wanted.Length == 0 || Path.IsPathRooted(wanted)) return null;
+            var solution = context?.SolutionOrNull();
+            if (solution == null || solution.Files.Any(f => string.Equals(f, existing, StringComparison.OrdinalIgnoreCase))) return null;
+            var tail = "\\" + wanted.TrimStart('.', '\\');
+            var matches = solution.ByName(wanted).Where(f => f.EndsWith(tail, StringComparison.OrdinalIgnoreCase)
+                                                             && !string.Equals(f, existing, StringComparison.OrdinalIgnoreCase)).ToList();
+            return matches.Count == 1 ? matches[0] : null;
+        }
+
+        private static string CopyNote(string copy, string source) =>
+            $"({copy} is not a file of the solution (a copy in the working folder); this is the solution's file {source}. Use full paths.)\n";
 
         public static string Resolve(ToolContext context, string path)
         {
@@ -131,7 +157,13 @@ namespace DilanCodeVS.Core.Agent
             CheckSecret(context, path);
             if (Directory.Exists(path)) return Task.FromResult(ToolResult.Error("That is a folder. Use LS to list it."));
             string note = null;
-            if (!File.Exists(path))
+            if (File.Exists(path) && SolutionFileFor(context, (string)input["file_path"], path) is string source)
+            {
+                note = CopyNote(path, source);
+                path = source;
+                CheckSecret(context, path);
+            }
+            else if (!File.Exists(path))
             {
                 // Small models often get the folder wrong: look for the file by name before failing, first among the
                 // files of the solution (Solution Explorer knows where they are), then in the folders.
@@ -520,7 +552,13 @@ namespace DilanCodeVS.Core.Agent
         {
             var path = Resolve(context, (string)input["file_path"]);
             string found = null;
-            if (!File.Exists(path))
+            if (File.Exists(path) && SolutionFileFor(context, (string)input["file_path"], path) is string source)
+            {
+                CheckSecret(context, source);
+                found = $" ({path} is a copy outside the solution; edited the solution's file {source})";
+                path = source;
+            }
+            else if (!File.Exists(path))
             {
                 // The folder wrong (relative to the build folder, say): the file of that name, as Read finds it.
                 var requested = (string)input["file_path"];

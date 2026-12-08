@@ -507,10 +507,35 @@ namespace DilanCodeVS
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
 
+        /// <summary>
+        /// The sound Windows plays for its notifications (Settings > Sound > Notification), the one people know means
+        /// "something is done"; the Asterisk sound when the scheme has none or it cannot be played.
+        /// </summary>
+        private static void PlayNotificationSound()
+        {
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"AppEvents\Schemes\Apps\.Default\Notification.Default\.Current"))
+                {
+                    var file = Environment.ExpandEnvironmentVariables(key?.GetValue("") as string ?? "");
+                    if (file.Length > 0 && System.IO.File.Exists(file))
+                    {
+                        new System.Media.SoundPlayer(file).Play();
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is System.Security.SecurityException || ex is UnauthorizedAccessException || ex is System.IO.IOException || ex is InvalidOperationException)
+            {
+                System.Diagnostics.Debug.WriteLine("[Dilan] notification sound: " + ex.Message);
+            }
+            System.Media.SystemSounds.Asterisk.Play();
+        }
+
         private async Task NotifyAsync()
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            if (_package.Options.PlaySound) System.Media.SystemSounds.Asterisk.Play();
+            if (_package.Options.PlaySound) PlayNotificationSound();
             if (!_package.Options.Notify) return;
             var window = System.Windows.Application.Current?.MainWindow;
             if (window == null) return;

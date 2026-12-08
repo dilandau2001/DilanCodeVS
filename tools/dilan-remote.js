@@ -1,6 +1,6 @@
 // Remote control of Dilan in the running Visual Studio (started with DILAN_REMOTE=1). Never prints the token.
 // node dilan.js status
-// node dilan.js ask "prompt" [--new] [--allow] [--timeout=600]   sends the prompt, waits for the turn, answers permissions with --allow
+// node dilan.js ask "prompt" [--new] [--allow] [--timeout=600] [--effort=low|medium|high|xhigh|max]   sends the prompt, waits for the turn, answers permissions with --allow
 // node dilan.js wait [--allow] [--timeout=600]
 // node dilan.js answer <id> [deny]   |  stop  |  keepAll  |  undoAll
 // node dilan.js quickFix <path> <line> [problem]
@@ -57,7 +57,7 @@ ws.onopen = async () => {
     switch (cmd) {
       case 'status': result = await remote('status'); break;
       case 'ask':
-        await remote('ask', { text: args[1], newTab: !!flags.new });
+        await remote('ask', { text: args[1], newTab: !!flags.new, effort: flags.effort });
         result = await waitTurn(!!flags.allow, +(flags.timeout || 600));
         break;
       case 'wait': result = await waitTurn(!!flags.allow, +(flags.timeout || 600)); break;

@@ -7,7 +7,8 @@ Set-Location $PSScriptRoot
 if (-not $env:VS_MARKETPLACE_TOKEN) { throw 'Set $env:VS_MARKETPLACE_TOKEN first (see PUBLISHING.md).' }
 if ($Build) { & .\build.ps1 }
 
-$vsix = 'src\DilanCodeVS\bin\Release\net472\DilanCodeVS.vsix'
+$version = ([xml](Get-Content src\DilanCodeVS\source.extension.vsixmanifest)).PackageManifest.Metadata.Identity.Version
+$vsix = "dist\DilanCodeVS-$version.vsix"
 if (-not (Test-Path $vsix)) { throw "$vsix not found: run .\build.ps1 or pass -Build." }
 
 # VsixPublisher.exe: from the Visual Studio SDK workload, or from the Microsoft.VSSDK.BuildTools NuGet package used by the build.
@@ -18,7 +19,6 @@ if (-not $publisher) {
 }
 if (-not $publisher) { throw 'VsixPublisher.exe not found: build once (restores Microsoft.VSSDK.BuildTools) or install the Visual Studio SDK workload.' }
 
-$version = ([xml](Get-Content src\DilanCodeVS\source.extension.vsixmanifest)).PackageManifest.Metadata.Identity.Version
 Write-Host "Publishing Dilan Code $version with $($publisher.FullName)"
 & $publisher.FullName publish -payload $vsix -publishManifest marketplace\publishManifest.json -personalAccessToken $env:VS_MARKETPLACE_TOKEN
 if ($LASTEXITCODE -ne 0) { throw "VsixPublisher failed ($LASTEXITCODE)." }
