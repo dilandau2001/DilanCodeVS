@@ -9,6 +9,56 @@ namespace DilanCodeVS.Tests
     /// <summary>The debugger's output and call stack, trimmed for the model.</summary>
     public class DebuggerTextTests
     {
+        [Theory]
+        [InlineData("this->m_mergeDynDll->m_fnCreateMpmMerge(pMd5Checker)", "m_fnCreateMpmMerge")]
+        [InlineData("this->m_pIMpmMerge->mergeVector(maps, path, date)", "mergeVector")]
+        [InlineData("order.Save()", "Save")]
+        [InlineData("this->m_pIMpmMerge->getErrorMessage(0)", null)]
+        [InlineData("items.size()", null)]
+        [InlineData("name.c_str()", null)]
+        [InlineData("(Airbus::IMpmMerge*)0x0000025cde0cc320", null)]
+        [InlineData("sizeof(Order) + static_cast<int>(x)", null)]
+        [InlineData("list.Count(x => x.IsValid())", null)]
+        [InlineData("text == \"Save(1)\"", null)]
+        [InlineData("customer.IsVip()", null)]
+        public void A_call_that_may_change_the_program_is_found(string expression, string expected)
+        {
+            Assert.Equal(expected, DebuggerText.ChangingCall(expression));
+        }
+
+        [Fact]
+        public void A_program_that_mixes_debug_and_release_runtimes_is_told()
+        {
+            var output = "'MPM.UnitTests.exe' (Win32): Loaded 'C:\\src\\buildDebug\\MPM.UnitTests.exe'. Symbols loaded.\n" +
+                         "'MPM.UnitTests.exe' (Win32): Loaded 'C:\\Windows\\System32\\msvcp140d.dll'.\n" +
+                         "'MPM.UnitTests.exe' (Win32): Loaded 'C:\\src\\MPM_Gdal\\buildReleaseInst\\bin\\MpmMergeDll.dll'. Module was built without symbols.\n" +
+                         "'MPM.UnitTests.exe' (Win32): Loaded 'C:\\Windows\\System32\\msvcp140.dll'.\n";
+
+            var note = DebuggerText.MixedRuntimes(output);
+            Assert.Contains("debug and the release C++ runtime", note);
+            Assert.Contains(@"buildReleaseInst\bin\MpmMergeDll.dll", note);
+            Assert.Null(DebuggerText.MixedRuntimes(output.Replace("msvcp140.dll", "kernel32.dll")));   // only the debug one
+        }
+
+        [Theory]
+        [InlineData("0xcccccccccccccccc", "not been given a value yet")]
+        [InlineData("0xcccccccc", "not been given a value yet")]
+        [InlineData("-858993460", "not been given a value yet")]
+        [InlineData("-9.2559631349317831e+61", "not been given a value yet")]
+        [InlineData("-107374176", "not been given a value yet")]
+        [InlineData("0xcdcdcdcdcdcdcdcd", "never set")]
+        [InlineData("0xdddddddddddddddd", "freed")]
+        [InlineData("0xfeeefeeefeeefeee", "freed")]
+        [InlineData("0x0000025cde0cc320", null)]
+        [InlineData("0xcc", null)]
+        [InlineData("42", null)]
+        public void The_fill_values_of_the_debug_runtime_are_explained(string value, string expected)
+        {
+            var note = DebuggerText.FillNote(value);
+            if (expected == null) Assert.Null(note);
+            else Assert.Contains(expected, note);
+        }
+
         [Fact]
         public void Module_loads_and_thread_exits_are_left_out_of_the_debug_output()
         {

@@ -198,7 +198,11 @@ namespace DilanCodeVS.Tests
             Assert.Contains(info["commands"], c => (string)c["name"] == "review" && (string)c["description"] == "Review a file");
 
             await session.SendUserTextAsync("/context");
-            Assert.Contains("tokens of context", (string)Turn(messages).Last()["result"]);
+            var context = (string)Turn(messages).Last()["result"];
+            Assert.Contains("tokens of context", context);
+            Assert.Contains("Tool definitions (", context);
+            Assert.Contains("Largest tool definitions:", context);
+            Assert.Contains("Window: ", context);
             Assert.Empty(model.Requests);
 
             await session.SendUserTextAsync("/review Program.cs");

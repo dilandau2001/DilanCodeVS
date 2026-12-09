@@ -392,6 +392,13 @@ namespace DilanCodeVS
                                                            ? $", of them {branch.Local.Count} with changes not committed yet ({branch.Local.Count(l => l.Value != "not staged")} staged) and {branch.Untracked.Count} new"
                                                            : ", nothing left to commit")
                                                        + ": call branchChanges for the details";
+                // One test that fails: where it went in the code, from a run of it alone with code coverage (no breakpoints).
+                if ((int?)report["total"] == 1 && report["failures"] is JArray failed && failed.Count == 1 && failed[0] is JObject failure)
+                {
+                    try { await AddTestPathAsync(failure, target, branch, ct); }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex) when (!(ex is OutOfMemoryException)) { failure["ranThrough"] = "Where the test went could not be worked out: " + ex.Message; }
+                }
             }
             if (report != null && _explorerNote != null) report["testExplorer"] = _explorerNote;
             _explorerNote = null;
@@ -496,6 +503,91 @@ namespace DilanCodeVS
             return report;
         }
 
+        /// <summary>The Google Test executable of the project whose files declare the test (the first test executable otherwise), or null.</summary>
+        private async System.Threading.Tasks.Task<string> NativeTestExecutableAsync(TestTarget target, string filter, CancellationToken ct)
+        {
+            var testFile = (GetSolutionIndex()?.NativeSymbols(TestInvestigation.Names(filter).FirstOrDefault() ?? "TEST", 20, ct) ?? new List<(int, string, string, string, int)>())
+                .Where(s => s.Kind == "test").Select(s => s.File).FirstOrDefault();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            var project = target.NativeProjects.FirstOrDefault(p =>
+            {
+                ThreadHelper.ThrowIfNotOnUIThread();
+                return testFile != null && SolutionIndex.ItemsOf(p.FullName).Contains(testFile, StringComparer.OrdinalIgnoreCase);
+            }) ?? target.NativeProjects.FirstOrDefault(p => PrimaryOutput(p)?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true);
+            return project == null ? null : PrimaryOutput(project);
+        }
+
+        /// <summary>
+        /// Where one failing test went in the code: it runs again alone under Visual Studio's code coverage
+        /// (Microsoft.CodeCoverage.Console: C++ and .NET, no breakpoints) and the failure gets the functions and lines of the
+        /// solution it ran, the lines of those functions it did not, and the changed lines it ran.
+        /// </summary>
+        private async System.Threading.Tasks.Task AddTestPathAsync(JObject failure, TestTarget target, BranchDiff branch, CancellationToken ct)
+        {
+            var name = (string)failure["test"];
+            if (string.IsNullOrEmpty(name)) return;
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            var ide = Path.GetDirectoryName(_dte.FullName);
+            var console = Path.Combine(ide, @"Extensions\Microsoft\CodeCoverage.Console\Microsoft.CodeCoverage.Console.exe");
+            if (!File.Exists(console))
+            {
+                failure["ranThrough"] = "Not available: this Visual Studio has no Microsoft.CodeCoverage.Console (code coverage). Use tracepoints with debugTest to see the path.";
+                return;
+            }
+            // The executable or assembly of the test, as Test Explorer knows it; for C++ without it, the test project's executable.
+            string source = null;
+            var explorer = TestExplorerBridge.TryCreate();
+            await System.Threading.Tasks.TaskScheduler.Default;
+            if (explorer != null)
+                source = (await explorer.TestsAsync()).FirstOrDefault(t => string.Equals(t.FullyQualifiedName, name, StringComparison.Ordinal))?.Source;
+            if (string.IsNullOrEmpty(source) && target.Native) source = await NativeTestExecutableAsync(target, name, ct);
+            await System.Threading.Tasks.TaskScheduler.Default;
+            if (string.IsNullOrEmpty(source) || !File.Exists(source)) return;
+
+            string command;
+            if (source.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                command = ClaudeSession.Quote(source) + " --gtest_color=no --gtest_filter=" + TestPath.GoogleTestName(name);
+            else
+                command = ClaudeSession.Quote(Path.Combine(ide, @"CommonExtensions\Microsoft\TestWindow\vstest.console.exe")) + " " + ClaudeSession.Quote(source)
+                          + " " + ClaudeSession.Quote("/TestCaseFilter:FullyQualifiedName=" + name);
+            var output = Path.Combine(Path.GetTempPath(), "claude-vs-coverage", Guid.NewGuid().ToString("N") + ".cobertura.xml");
+            Directory.CreateDirectory(Path.GetDirectoryName(output));
+            try
+            {
+                var info = Redirected(console, new[] { "collect", "-f", "cobertura", "-o", output, command }, Path.GetDirectoryName(source));
+                // A test that hangs must not hold the answer: two minutes at most.
+                using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    limit.CancelAfter(TimeSpan.FromMinutes(2));
+                    try { await ExecuteAsync(info, limit.Token); }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        failure["ranThrough"] = "The test did not end in two minutes under code coverage, so where it went is not known.";
+                        return;
+                    }
+                }
+                if (!File.Exists(output))
+                {
+                    failure["ranThrough"] = "No coverage was written: the test process ended abruptly (a crash) before it could be saved. Debug it with debugTest (it stops at the exception).";
+                    return;
+                }
+                var files = new HashSet<string>(GetSolutionIndex()?.Files ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+                var root = branch?.Root ?? target.Folder;
+                // The solution's own code: libraries fetched or vendored (CMake _deps, third-party folders) say nothing about the bug.
+                bool ThirdParty(string file) => System.Text.RegularExpressions.Regex.IsMatch(file, @"[\\/](_deps|third[_-]?party|external|vendor|packages)[\\/]", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                bool Include(string file) => !ThirdParty(file) && (files.Count > 0
+                    ? files.Contains(file)
+                    : file.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+                var runs = TestPath.Parse(File.ReadAllText(output), Include);
+                if (runs.Count == 0) { failure["ranThrough"] = "The coverage of the test has no file of the solution (it ran in another process, or the binary has no debug information)."; return; }
+                TestPath.Annotate(failure, runs, branch, root);
+            }
+            finally
+            {
+                try { File.Delete(output); } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
+            }
+        }
+
         /// <summary>
         /// Debugs a Google Test without Test Explorer: builds, starts the test executable of the project that has the
         /// test with --gtest_filter under the native debugger, and returns the state when it stops or what it wrote.
@@ -504,17 +596,9 @@ namespace DilanCodeVS
         {
             var build = (JObject)await BuildAsync(projectName, false, ct);
             if (!(bool)build["succeeded"]) { build["note"] = "The build failed, so the test was not debugged. Fix these errors first."; return build; }
-            // The project whose files declare the test, when there are several.
-            var testFile = (GetSolutionIndex()?.NativeSymbols(TestInvestigation.Names(filter).FirstOrDefault() ?? "TEST", 20, ct) ?? new List<(int, string, string, string, int)>())
-                .Where(s => s.Kind == "test").Select(s => s.File).FirstOrDefault();
+            var exe = await NativeTestExecutableAsync(target, filter, ct);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
             if (_dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) throw new InvalidOperationException("Already debugging.");
-            var project = target.NativeProjects.FirstOrDefault(p =>
-            {
-                ThreadHelper.ThrowIfNotOnUIThread();
-                return testFile != null && SolutionIndex.ItemsOf(p.FullName).Contains(testFile, StringComparer.OrdinalIgnoreCase);
-            }) ?? target.NativeProjects.FirstOrDefault(p => PrimaryOutput(p)?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true);
-            var exe = project == null ? null : PrimaryOutput(project);
             if (exe == null || !File.Exists(exe))
                 throw new InvalidOperationException("No Google Test executable was found to debug (" + string.Join(", ", target.NativeProjects.Select(p =>
                 {

@@ -145,6 +145,39 @@ namespace DilanCodeVS
                 case "worktree":
                     For(tab).UseWorktree = true;
                     break;
+                case "deleteSession":
+                {
+                    if (folder == null) break;
+                    var id = (string)message["id"];
+                    // A conversation open in a tab keeps writing to its file: it is closed first.
+                    if (_conversations.Values.Any(c => string.Equals(c.SessionId, id, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        Post("voiceNotice", new { text = "That conversation is open in a tab: close the tab first, then delete it." });
+                        break;
+                    }
+                    // To the Recycle Bin, not deleted for good: a conversation deleted by mistake can be restored.
+                    foreach (var path in SessionHistory.Files(folder, id))
+                    {
+                        try
+                        {
+                            if (File.Exists(path))
+                                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                            else
+                                Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                        }
+                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is OperationCanceledException)
+                        {
+                            Post("voiceNotice", new { text = "Could not delete the conversation: " + ex.Message });
+                        }
+                    }
+                    var state = State(folder);
+                    state.Names.Remove(id);
+                    state.Groups.Remove(id);
+                    state.Archived.Remove(id);
+                    TrySave(state, folder);
+                    ListSessions();
+                    break;
+                }
                 case "renameSession":
                 case "archiveSession":
                 {

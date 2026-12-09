@@ -52,6 +52,87 @@ namespace DilanCodeVS.Core.Agent
         public static bool IsAssignment(string expression) =>
             !string.IsNullOrEmpty(expression) && Assignment.IsMatch(Literals.Replace(expression, "\"\""));
 
+        // name( : a call. Casts, sizeof and the like are not calls of the program's code.
+        private static readonly Regex Call = new Regex(@"(?<![\w$])([A-Za-z_]\w*)\s*\(", RegexOptions.Compiled);
+        private static readonly HashSet<string> NotCalls = new HashSet<string>
+        {
+            "sizeof", "alignof", "typeof", "decltype", "static_cast", "dynamic_cast", "reinterpret_cast", "const_cast", "nameof", "default",
+            "int", "long", "short", "char", "bool", "float", "double", "unsigned", "signed", "void", "wchar_t", "uint", "ulong", "ushort", "byte", "sbyte", "decimal", "object", "string",
+        };
+        // Functions that only read: accessors of the standard library and of .NET, and getters by their name.
+        private static readonly Regex Reader = new Regex(
+            @"^(get[A-Z_]\w*|Get[A-Z]\w*|get|size|length|Length|empty|c_str|data|count|Count|capacity|value|has_value|use_count|front|back|at|top|find|contains|Contains|ContainsKey|" +
+            @"is[A-Z_]\w*|Is[A-Z]\w*|has[A-Z_]\w*|Has[A-Z]\w*|ToString|GetType|str|what|first|second|begin|end|cbegin|cend|load|string|wstring|u8string|native|generic_string|filename|extension)$",
+            RegexOptions.Compiled);
+
+        /// <summary>
+        /// The function of the program an expression calls that may change it (it runs in the program being debugged: objects
+        /// created, files written, a merge done twice), or null. Accessors and getters are allowed: they only read.
+        /// </summary>
+        public static string ChangingCall(string expression)
+        {
+            if (string.IsNullOrEmpty(expression)) return null;
+            foreach (Match match in Call.Matches(Literals.Replace(expression, "\"\"")))
+            {
+                var name = match.Groups[1].Value;
+                if (NotCalls.Contains(name) || Reader.IsMatch(name)) continue;
+                return name;
+            }
+            return null;
+        }
+
+
+        /// <summary>
+        /// What a value filled by the Visual C++ debug runtime means (0xcccccccc a local not set yet, 0xcdcdcdcd new memory not set,
+        /// 0xdddddddd or 0xfeeefeee freed memory), or null: a model takes it for a real pointer and goes round in circles.
+        /// </summary>
+        public static string FillNote(string value)
+        {
+            var hex = (value ?? "").Trim();
+            // The same fill read as a number: an int, a double or a float that was never set.
+            if (hex == "-858993460" || hex.StartsWith("-9.255963134931", StringComparison.Ordinal) || hex == "-107374176" || hex == "-107374176.0") hex = "0xcccccccc";
+            if (hex == "-842150451") hex = "0xcdcdcdcd";
+            var digits = hex.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? hex.Substring(2) : null;
+            if (digits == null || digits.Length < 8 || !Regex.IsMatch(digits, "^[0-9a-fA-F]+$")) return null;
+            bool Repeats(string unit) => Regex.IsMatch(digits, "^(" + unit + ")+$", RegexOptions.IgnoreCase);
+            if (Repeats("cc")) return "0xcccc… is how the Visual C++ debug build fills a local variable that has not been given a value yet: the line where the "
+                                      + "debugger stopped (or an earlier one that sets it) has not run. Run it with debugControl stepOver, then evaluate again; it is not a bug by itself.";
+            if (Repeats("cd")) return "0xcdcd… is memory allocated with new or malloc that was never set (Visual C++ debug build): the object was created but this field was not initialized.";
+            if (Repeats("dd") || Repeats("feee")) return "This pattern is freed memory (Visual C++ debug build): the object was already deleted, so a pointer to it is dangling (use after free).";
+            if (Repeats("fd")) return "0xfdfd… is the guard around a heap block (Visual C++ debug build): reading it means going past the end of an allocation.";
+            if (Repeats("ab") || Repeats("baadf00d")) return "This pattern is heap memory that was never set or was freed (Windows heap debug fill): the value is not valid.";
+            return null;
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex Loaded = new System.Text.RegularExpressions.Regex(
+            @"Loaded '(?<path>[^']+\.dll)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        /// <summary>
+        /// When the program loaded both the debug and the release C++ runtime (msvcp140d.dll and msvcp140.dll), the note that says
+        /// it: a debug build that calls a release DLL (or the reverse) and passes std::string, std::vector or other standard
+        /// objects across corrupts memory (their layout differs), which crashes inside std:: code or gives garbage. Null otherwise.
+        /// </summary>
+        public static string MixedRuntimes(string debugOutput)
+        {
+            if (string.IsNullOrEmpty(debugOutput)) return null;
+            var dlls = Loaded.Matches(debugOutput).Cast<System.Text.RegularExpressions.Match>().Select(m => m.Groups["path"].Value).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            bool Has(string name) => dlls.Any(d => string.Equals(System.IO.Path.GetFileName(d), name, StringComparison.OrdinalIgnoreCase));
+            if (!Has("msvcp140d.dll") || !Has("msvcp140.dll")) return null;
+            // The program's own DLLs from a release folder: the likely ones built the other way.
+            var suspects = dlls.Where(d => d.IndexOf(@"\Windows\", StringComparison.OrdinalIgnoreCase) < 0
+                                           && System.Text.RegularExpressions.Regex.IsMatch(d, @"release", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                .Take(5).ToList();
+            return "Both the debug and the release C++ runtime are loaded (msvcp140d.dll and msvcp140.dll): part of the program is a debug build "
+                   + "and part a release build. Passing std::string, std::vector or other standard objects between them corrupts memory (their "
+                   + "layout differs), which crashes in std:: code or gives garbage values." + (suspects.Count > 0 ? " Release DLLs loaded: " + string.Join(", ", suspects) + "." : "")
+                   + " Check that the DLLs the test loads are built with the same configuration as the test (Debug with Debug).";
+        }
+
+        /// <summary>The note for a paused debugger: the line shown has not run yet.</summary>
+        public const string StoppedBeforeLine =
+            "Stopped BEFORE the line shown runs: what that line assigns is not set yet (it may show 0xcccc… or garbage). debugControl stepOver runs it; "
+            + "continue goes on to the next breakpoint, or to the exception if the test crashes.";
+
         private static readonly Regex Index = new Regex(@"^\[\d+\]$", RegexOptions.Compiled);
         private static readonly Regex CharType = new Regex(@"^(const )?(unsigned )?(char|wchar_t|char8_t|char16_t|char32_t)$", RegexOptions.Compiled);
         private static readonly Regex CharValue = new Regex(@"'((?:[^'\\]|\\.)*)'$", RegexOptions.Compiled);

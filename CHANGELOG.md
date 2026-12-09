@@ -1,5 +1,16 @@
 ﻿# Changelog
 
+## 1.3.7
+
+- **runTests shows where one failing test went.** When a single test runs and fails, Dilan runs it again alone under Visual Studio's code coverage (Microsoft.CodeCoverage.Console, C++ and .NET, no breakpoints) and adds to the failure the functions and lines of the solution it ran, the lines of those functions it skipped (the branch not taken), and the changed lines it ran (changedAndRan: committed or not yet, the first suspects). Libraries in _deps or third-party folders are left out.
+- **No more full rebuilds.** The build prompts said "until it builds cleanly", and models asked for a clean rebuild after every edit; buildSolution now always builds incrementally, as Visual Studio does (a rebuild asked by a model is done as an incremental build, and the answer says so).
+- **A crash from mixed debug and release builds is told.** When the debugger stops at an exception and the program has loaded both the debug and the release C++ runtime, debugState says so and names the release DLLs: passing std::string or std::vector between them corrupts memory.
+- **The debugger tools no longer run the program's functions.** evaluateExpression refuses an expression that calls a function of the program (a model called a merge and a factory of the code under test from the debugger, which ran them inside the test); accessors and getters (size, c_str, get…, is…, ToString…) still work, and the answer says to read the members or step instead.
+- **Values not set yet are explained.** 0xcccc… (and the same fill read as an int, a double or a float), 0xcdcd…, 0xdddd… and 0xfeee… say what they are (a local not assigned yet, memory never set, freed memory) instead of being taken for a pointer; a paused debugger says that the line shown has not run yet and that stepOver runs it.
+- **Conversations can be deleted from the history.** Each row has a delete button (click it twice: it asks first); the conversation goes to the Recycle Bin, so one deleted by mistake can be restored. A conversation open in a tab is not deleted.
+- **The history no longer squeezes the conversation.** It opens as its own page in place of the conversation, with a title, a search box and a close button (Esc); the buttons of a row show on hover, and the scrollbars are dark.
+- **/context shows its answer, and what takes the context.** The answer of a command that does not ask the model (/context, /cost, /mcp...) was not drawn in the panel. /context now also says how much the instructions, the tool definitions (the largest ones), the conversation, the tool results and the IDE state take, and where the context window comes from.
+
 ## 1.3.6
 
 - **The context meter measures what the conversation takes with every model.** With a server that speaks the OpenAI API (LM Studio, vLLM, a company server) the meter stayed at 0-2% while the conversation was summarized again and again: the size of each request that the server counts was lost on the way, and only the answers were counted. Now it gets through, and the built-in agent tells the meter what it summarizes by (the larger of what the server counted and an estimate from the text, for servers that count nothing); after a summary the meter shows what is left instead of disappearing.

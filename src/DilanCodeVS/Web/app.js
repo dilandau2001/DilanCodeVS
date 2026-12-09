@@ -107,6 +107,7 @@
     }, 'star', 'Bookmark answer'));
   }
   function assistantText(tab, text) {
+    if (tab.turn) tab.turn.answered = true;
     const node = el('div', 'msg answer');
     node.innerHTML = markdown(text);
     addStar(node, text);
@@ -321,7 +322,9 @@
     } else if (message.type === 'result') {
       // A turn that ends with an error always says so, also when it brings no text (error_max_turns, error_during_execution).
       if (message.is_error) append(tab, el('div', 'msg error', resultError(message)));
-      else if (message.result && !log.lastElementChild?.textContent) assistantText(tab, message.result);
+      // A turn without an answer of the model (a command such as /context, /cost or /mcp) shows its result. The last
+      // element is the user's own message then, so it is the turn, not the log, that says whether something was answered.
+      else if (message.result && (tab.turn ? !tab.turn.answered : !log.lastElementChild?.textContent)) assistantText(tab, message.result);
       // Why Dilan stopped the model (repeating itself, too many steps): always visible.
       if (message.dilan_note) note(tab, message.dilan_note);
       const windows = Object.values(message.modelUsage || {}).map(m => m.contextWindow).filter(Boolean);
@@ -446,7 +449,7 @@
     if (result.succeeded) { note(tab, '✓ Build succeeded.'); return; }
     const view = addCard(tab, `Build failed (${result.failedProjects} project(s))`);
     view.card.appendChild(el('pre', '', (result.errors || []).slice(0, 15).join('\n') || result.outputTail || ''));
-    view.button('Fix with Dilan', () => { view.card.remove(); select(tab); run('Build the solution and fix all errors until it builds cleanly.'); }, true);
+    view.button('Fix with Dilan', () => { view.card.remove(); select(tab); run('Build the solution (an incremental build, as Visual Studio does after a change: not a rebuild) and fix all the errors until it builds without errors.'); }, true);
     view.button('Ignore', () => view.card.remove());
     view.show();
   }
@@ -899,7 +902,17 @@
           name.replaceChildren(box);
           box.focus();
         }, '', 'Group'),
-        button('🗄', e => { e.stopPropagation(); send('archiveSession', { id: s.id }); }, '', 'Archive (hide from the list)'));
+        button('🗄', e => { e.stopPropagation(); send('archiveSession', { id: s.id }); }, '', 'Archive (hide from the list)'),
+        // Two clicks: the first asks, the second deletes (to the Recycle Bin).
+        button('🗑', e => {
+          e.stopPropagation();
+          const target = e.currentTarget;
+          if (target.classList.contains('confirm')) { send('deleteSession', { id: s.id }); return; }
+          target.classList.add('confirm');
+          target.textContent = 'Delete?';
+          target.title = 'Click again to delete this conversation (it goes to the Recycle Bin)';
+          setTimeout(() => { target.classList.remove('confirm'); target.textContent = '🗑'; }, 4000);
+        }, '', 'Delete (to the Recycle Bin)'));
       list.appendChild(row);
     }
     if (archivedCount) list.appendChild(button(`Show ${archivedCount} archived`, () => send('unarchiveAll')));
@@ -979,7 +992,7 @@
   $('terminal').onclick = () => send('terminal', { tab: current.id });
   $('history').onclick = () => { $('menu').hidden = true; if ($('sessions').hidden) send('listSessions'); else $('sessions').hidden = true; };
   $('more').onclick = toggleMenu;
-  $('build').onclick = () => run('Build the solution and fix all errors until it builds cleanly.');
+  $('build').onclick = () => run('Build the solution (an incremental build, as Visual Studio does after a change: not a rebuild) and fix all the errors until it builds without errors.');
   $('mic').onclick = () => { input.focus(); send('voice', { tab: current.id }); };
   $('mic').oncontextmenu = e => { e.preventDefault(); send('voiceOpenSettings'); };
 
@@ -1050,6 +1063,8 @@
   $('file').onchange = e => { [...e.target.files].forEach(addFile); e.target.value = ''; };
   $('meter').onclick = () => { if (!current.busy) ask(current, '/context', [], false); };
   $('sessionSearch').oninput = e => renderSessions(e.target.value);
+  $('sessionsClose').onclick = () => { $('sessions').hidden = true; input.focus(); };
+  $('sessionSearch').onkeydown = e => { if (e.key === 'Escape') $('sessionsClose').onclick(); };
   $('mode').onchange = e => { current.mode = e.target.value; send('setMode', { tab: current.id, mode: current.mode }); };
   $('model').onchange = e => {
     if (activeProfile().kind === 'Claude') { current.model = e.target.value; send('setModel', { tab: current.id, model: current.model }); }
@@ -1121,6 +1136,8 @@
     },
     prompt: m => run(m.text),
     remote: m => {
+      // The commands of the panel itself, as when typed.
+      if (m.text === '/resume') { send('listSessions'); return; }
       if (m.newTab || current.busy) newTab();
       if (m.effort != null) { current.effort = m.effort; $('effort').value = m.effort; send('setEffort', { tab: current.id, effort: m.effort }); }
       ask(current, m.text, [], true);
@@ -1174,6 +1191,7 @@
       archivedCount = m.archived || 0;
       $('sessions').hidden = false;
       renderSessions($('sessionSearch').value);
+      $('sessionSearch').focus();
     },
     files: m => {
       if (m.seq !== fileSeq) return;

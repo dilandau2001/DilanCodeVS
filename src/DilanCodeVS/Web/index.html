@@ -18,7 +18,10 @@
   </header>
   <nav id="tabs"></nav>
   <div id="menu" hidden></div>
-  <div id="sessions" hidden><input id="sessionSearch" type="text" placeholder="Search conversations…"><div id="sessionRows"></div></div>
+  <div id="sessions" hidden>
+    <div id="sessionsHead"><strong>Conversations</strong><input id="sessionSearch" type="text" placeholder="Search…"><button id="sessionsClose" title="Back to the conversation (Esc)">✕</button></div>
+    <div id="sessionRows"></div>
+  </div>
   <button id="pinned" title="Go to this message" hidden></button>
   <main id="logs"></main>
   <div id="status" hidden></div>

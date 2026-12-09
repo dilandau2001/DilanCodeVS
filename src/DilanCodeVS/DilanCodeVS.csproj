@@ -22,6 +22,7 @@
     <PackageReference Include="MessagePack" Version="2.5.307" ExcludeAssets="runtime" PrivateAssets="all" />
     <ProjectReference Include="..\DilanCodeVS.Core\DilanCodeVS.Core.csproj" />
     <Reference Include="Microsoft.CSharp" />
+    <Reference Include="Microsoft.VisualBasic" />
     <Reference Include="System.Design" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Windows.Forms" />

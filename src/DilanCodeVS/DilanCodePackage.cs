@@ -68,7 +68,7 @@ namespace DilanCodeVS
             AddCommand(commands, 0x0103, () => AskAboutSelectionAsync(DilanCodeVS.Core.Prompts.DilanAction.Explain));
             AddCommand(commands, 0x0104, () => AskAboutSelectionAsync(DilanCodeVS.Core.Prompts.DilanAction.FindAndFixBugs));
             AddCommand(commands, 0x0105, () => AskAboutSelectionAsync(DilanCodeVS.Core.Prompts.DilanAction.WriteTests));
-            AddCommand(commands, 0x0106, () => AskAsync("Build the solution and fix all errors until it builds cleanly."));
+            AddCommand(commands, 0x0106, () => AskAsync("Build the solution (an incremental build, as Visual Studio does after a change: not a rebuild) and fix all the errors until it builds without errors."));
             AddCommand(commands, 0x0107, SuggestAsync);
             AddCommand(commands, 0x0108, () => AskAsync("Use debugState to see where the debugger is paused, explain the exception or state, find the cause and propose a fix."));
             AddCommand(commands, 0x0109, () => AskAsync(DilanCodeVS.Core.Prompts.DilanAction.WriteCommitMessage.Prompt()));

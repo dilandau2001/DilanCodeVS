@@ -7,7 +7,23 @@ button { padding: 3px 9px; cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 header { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 #title { flex: 1; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#sessions { max-height: 45%; overflow: auto; border-bottom: 1px solid var(--border); }
+/* The history takes the place of the conversation while it is open, instead of squeezing it under the tabs. */
+#sessions:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#sessions:not([hidden]) ~ main, #sessions:not([hidden]) ~ #pinned { display: none; }
+#sessionsHead { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+#sessionsHead input { flex: 1; min-width: 0; padding: 3px 6px; color: var(--fg); background: var(--input); border: 1px solid var(--border); border-radius: 4px; }
+#sessionsHead button { padding: 1px 8px; }
+#sessionRows { flex: 1; overflow: auto; padding-bottom: 8px; }
+#sessionRows > div.row { border-radius: 4px; margin: 0 6px; }
+#sessionRows .row button { padding: 0 6px; background: transparent; border-color: transparent; color: var(--muted); visibility: hidden; }
+#sessionRows .row:hover button, #sessionRows .row button.confirm { visibility: visible; }
+#sessionRows .row button:hover { color: var(--fg); border-color: var(--border); }
+#sessionRows .row button.confirm { color: #fff; background: #c42b1c; border-color: #c42b1c; }
+/* Dark scrollbars: the default light ones looked out of place under the tabs. */
+::-webkit-scrollbar { width: 10px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
 #sessionRows > div, #suggestions div, #menu div { padding: 5px 10px; cursor: pointer; }
 #sessionRows > div:hover, #menu div:hover, #suggestions div:hover, #suggestions div.active { background: var(--input); }
 small { color: var(--muted); margin-left: 6px; }
@@ -53,7 +69,7 @@ textarea { width: 100%; resize: vertical; padding: 6px; }
 [hidden] { display: none !important; }
 body { position: relative; }
 input[type=text], input[type=password], nav input { font: inherit; color: var(--fg); background: var(--input); border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; }
-#sessions > input { width: calc(100% - 16px); margin: 6px 8px; }
+
 .row { display: flex; gap: 6px; align-items: center; }
 .row > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #menu { position: absolute; top: 36px; right: 6px; z-index: 5; max-height: 80%; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.35); }

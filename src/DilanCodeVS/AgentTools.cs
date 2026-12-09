@@ -59,9 +59,17 @@ namespace DilanCodeVS
             new IdeTool("getSolutionInfo", "Get the open solution: projects, target frameworks, startup project and active configuration.", true,
                 (a, ct) => SolutionInfoAsync()),
             new IdeTool("buildSolution",
-                "Build the solution (or one project) with Visual Studio's MSBuild and return errors. If the last build failed and no file changed since, it returns that build's errors without building again (force: true builds anyway). Use it instead of 'dotnet build', which fails on .NET Framework, C++ and VSIX projects.",
-                false, (a, ct) => BuildAsync((string)a["projectName"], (bool?)a["rebuild"] ?? false, ct, (bool?)a["force"] ?? false),
-                "projectName:string", "rebuild:boolean", "force:boolean"),
+                "Build the solution (or one project) with Visual Studio's MSBuild and return errors. It is an incremental build, as Visual Studio does after a change: only what changed is compiled again (a clean rebuild takes long in a big solution and is never needed to fix errors: the user does it from Visual Studio if they want one). If the last build failed and no file changed since, it returns that build's errors without building again (force: true builds anyway). Use it instead of 'dotnet build', which fails on .NET Framework, C++ and VSIX projects.",
+                false, async (a, ct) =>
+                {
+                    // A model asked for a full rebuild "to make sure" (gpt-oss did it after each edit): with Visual Studio open the
+                    // incremental build gives the same errors in a fraction of the time, so a rebuild is never done for a model.
+                    var result = await BuildAsync((string)a["projectName"], false, ct, (bool?)a["force"] ?? false);
+                    if ((bool?)a["rebuild"] == true && result is JObject built)
+                        built["rebuild"] = "Not a rebuild: an incremental build was done, which compiles everything that changed. A clean rebuild is only done by the user, from Visual Studio.";
+                    return result;
+                },
+                "projectName:string", "force:boolean"),
             new IdeTool("findSymbols", "Search declarations (types and members) in the C#/VB solution by name pattern, using Roslyn.", true,
                 (a, ct) => FindSymbolsAsync((string)a["query"], ct), "query:string!"),
             new IdeTool("findReferences", "Find every reference to a C#/VB symbol in the solution, using Roslyn.", true,
@@ -458,8 +466,25 @@ namespace DilanCodeVS
             if (debugger.CurrentMode == dbgDebugMode.dbgRunMode) return new JObject { ["mode"] = "running" };
 
             var state = new JObject { ["mode"] = "paused", ["reason"] = debugger.LastBreakReason.ToString() };
+            if (debugger.LastBreakReason == dbgEventReason.dbgEventReasonBreakpoint || debugger.LastBreakReason == dbgEventReason.dbgEventReasonStep)
+                state["note"] = Core.Agent.DebuggerText.StoppedBeforeLine;
             var exception = debugger.GetExpression("$exception", false, 2000);
             if (exception.IsValidValue) state["exception"] = exception.Type + ": " + Truncate(exception.Value);
+            // A crash in the standard library of a program that mixes debug and release builds: say so, it is not a bug of the code.
+            if (debugger.LastBreakReason == dbgEventReason.dbgEventReasonExceptionThrown || debugger.LastBreakReason == dbgEventReason.dbgEventReasonExceptionNotHandled)
+            {
+                try
+                {
+                    foreach (OutputWindowPane pane in _dte.ToolWindows.OutputWindow.OutputWindowPanes)
+                    {
+                        if (!Guid.TryParse(pane.Guid, out var id) || id != DebugPane) continue;
+                        var text = pane.TextDocument.StartPoint.CreateEditPoint().GetText(pane.TextDocument.EndPoint);
+                        if (Core.Agent.DebuggerText.MixedRuntimes(text) is string mixed) state["runtimes"] = mixed;
+                        break;
+                    }
+                }
+                catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException || ex is ArgumentException || ex is InvalidOperationException) { }
+            }
 
             ThreadHelper.ThrowIfNotOnUIThread();
             var stack = new JArray();
@@ -816,6 +841,10 @@ namespace DilanCodeVS
                 throw new InvalidOperationException("The debugger is not paused" + (debugger.CurrentMode == dbgDebugMode.dbgRunMode ? " (it is running: wait for a breakpoint, or debugControl pause)." : " (nothing is being debugged: debugTest starts a test)."));
             if (Core.Agent.DebuggerText.IsAssignment(expression))
                 throw new InvalidOperationException("Assignments are not evaluated: they would change the program being debugged. Evaluate the value instead.");
+            if (Core.Agent.DebuggerText.ChangingCall(expression) is string call)
+                throw new InvalidOperationException($"Not evaluated: it calls {call}(), a function of the program, which would run inside the program being debugged and change it "
+                    + "(objects created, files written, work done twice). Read the values instead: the variables and their members (with path and depth), "
+                    + "or let the program run it (debugControl stepOver or stepInto) and look at the result.");
 
             EnvDTE.StackFrame original = null;
             if (frameIndex != null)
@@ -845,7 +874,8 @@ namespace DilanCodeVS
                     if (text != null) answer["value"] = Truncate(JsonConvert.ToString(text));
                     else if (members.Count > 0) answer["members"] = members;
                     else if (result.Value == "{...}" && from == 0) answer["value"] = "{} (empty: nothing in it)";
-                    var note = Note(result.Type, members);
+                    // A filled value is not a real pointer: its "members" and the polymorphic note only mislead.
+                    var note = Core.Agent.DebuggerText.FillNote(result.Value) ?? Note(result.Type, members);
                     if (note != null) answer["note"] = note;
                 }
                 else

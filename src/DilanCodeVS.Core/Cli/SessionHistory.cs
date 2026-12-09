@@ -45,6 +45,22 @@ namespace DilanCodeVS.Core.Cli
                 .ToList();
         }
 
+        /// <summary>
+        /// The files of a saved conversation (its .jsonl and the folder of its subagents and tool results, if any), to delete
+        /// it; empty when the id is not a conversation of this folder. Only ids that are GUIDs: never a path from outside.
+        /// </summary>
+        public static IReadOnlyList<string> Files(string workingDirectory, string sessionId, string claudeHome = null)
+        {
+            if (!Guid.TryParse(sessionId, out var id)) return new string[0];
+            var directory = ProjectDirectory(workingDirectory, claudeHome);
+            var file = Path.Combine(directory, id.ToString("D") + ".jsonl");
+            var folder = Path.Combine(directory, id.ToString("D"));
+            var files = new List<string>();
+            if (File.Exists(file)) files.Add(file);
+            if (Directory.Exists(folder)) files.Add(folder);
+            return files;
+        }
+
         /// <summary>User and assistant messages of the main conversation, to redraw it when resuming.</summary>
         public static IReadOnlyList<JObject> Load(string workingDirectory, string sessionId, string claudeHome = null)
         {

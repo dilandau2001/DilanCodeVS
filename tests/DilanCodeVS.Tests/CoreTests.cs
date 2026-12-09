@@ -131,6 +131,27 @@ namespace DilanCodeVS.Tests
             Assert.Equal("C--Users-a-source-My-Project", Path.GetFileName(dir));
         }
 
+        [Fact]
+        public void The_files_of_a_saved_conversation_are_found_only_by_its_id()
+        {
+            var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "hist-" + Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                var work = @"C:\Users\a\source\Shop";
+                var dir = Directory.CreateDirectory(SessionHistory.ProjectDirectory(work, home)).FullName;
+                var id = Guid.NewGuid().ToString();
+                File.WriteAllText(Path.Combine(dir, id + ".jsonl"), "{}");
+                Directory.CreateDirectory(Path.Combine(dir, id, "subagents"));
+
+                var files = SessionHistory.Files(work, id, home);
+                Assert.Equal(new[] { Path.Combine(dir, id + ".jsonl"), Path.Combine(dir, id) }, files.ToArray());
+                // Never a path: only the id of a conversation of this folder.
+                Assert.Empty(SessionHistory.Files(work, @"..\..\Windows", home));
+                Assert.Empty(SessionHistory.Files(work, Guid.NewGuid().ToString(), home));
+            }
+            finally { Directory.Delete(home, true); }
+        }
+
         /// <summary>
         /// Against the real CLI, without calling the model: control messages only.
         /// Turned on with CLAUDE_VS_LIVE=1.

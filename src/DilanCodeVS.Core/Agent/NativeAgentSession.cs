@@ -1288,9 +1288,11 @@ namespace DilanCodeVS.Core.Agent
                     return (true, await CompactIfNeededAsync(true, ct).ConfigureAwait(false) ? "Conversation summarized." : "There is nothing to summarize yet.");
                 case "context":
                     // What the server counted in the last request, when it is more than the estimate from the text.
-                    var used = Measured(Sent());
+                    var sent = Sent();
+                    var used = Measured(sent);
                     return (true, $"About {used:N0} of {ContextWindow:N0} tokens of context are used ({used * 100 / ContextWindow}%). " +
-                                  "The conversation is summarized automatically at 75%; /compact does it now.");
+                                  "The conversation is summarized automatically at 75%; /compact does it now.\n\n" + ContextBreakdown(sent) +
+                                  $"\n\nWindow: {ContextSource()}.");
                 case "cost":
                     lock (_gate)
                         return (true, $"This conversation used {(int)_totals["input_tokens"]:N0} input and {(int)_totals["output_tokens"]:N0} output tokens of {_model} " +
@@ -1325,6 +1327,43 @@ namespace DilanCodeVS.Core.Agent
         }
 
         private static int EstimateTokens(JObject request) => request.ToString(Formatting.None).Length / 4;
+
+        /// <summary>What takes the context of a request, for /context: instructions, tools, conversation, the IDE state.</summary>
+        private string ContextBreakdown(JObject request)
+        {
+            int Size(JToken token) => token == null ? 0 : (int)(token.ToString(Formatting.None).Length / 4 * _ratio);
+            var system = request["system"];
+            var tools = request["tools"] as JArray ?? new JArray();
+            var messages = request["messages"] as JArray ?? new JArray();
+            var ideState = messages.SelectMany(m => m["content"] as JArray ?? new JArray()).OfType<JObject>()
+                .Where(b => ((string)b["text"] ?? "").StartsWith("<ide_state", StringComparison.Ordinal)).Sum(b => Size(b));
+            var results = messages.SelectMany(m => m["content"] as JArray ?? new JArray()).OfType<JObject>()
+                .Where(b => (string)b["type"] == "tool_result").Sum(b => Size(b));
+            var text = new StringBuilder();
+            text.Append($"- Instructions (system prompt: CLAUDE.md, AGENTS.md, rules, skills, the solution map): {Size(system):N0}\n");
+            text.Append($"- Tool definitions ({tools.Count}): {Size(tools):N0}\n");
+            text.Append($"- Conversation ({messages.Count} messages): {Size(messages):N0}, of which tool results {results:N0} and the IDE state {ideState:N0}\n");
+            // The biggest tools and memory files: what to turn off when the instructions or the tools take most of it.
+            var biggest = tools.OfType<JObject>().Select(t => ((string)t["name"], Size(t))).OrderByDescending(t => t.Item2).Take(5).ToList();
+            if (biggest.Count > 0) text.Append("Largest tool definitions: ").Append(string.Join(", ", biggest.Select(t => $"{t.Item1} {t.Item2:N0}"))).Append('\n');
+            var sections = Regex.Matches((string)system ?? "", @"^#{1,2} [^\n]+", RegexOptions.Multiline).Cast<Match>().ToList();
+            if (sections.Count > 1)
+            {
+                var prompt = (string)system;
+                var sizes = sections.Select((m, i) => (m.Value.TrimStart('#', ' '), (int)((((i + 1 < sections.Count ? sections[i + 1].Index : prompt.Length) - m.Index) / 4) * _ratio)))
+                    .OrderByDescending(s => s.Item2).Take(5);
+                text.Append("Largest parts of the instructions: ").Append(string.Join(", ", sizes.Select(s => $"{s.Item1} {s.Item2:N0}"))).Append('\n');
+            }
+            return text.ToString().TrimEnd();
+        }
+
+        /// <summary>Where the context window comes from, for /context.</summary>
+        private string ContextSource() =>
+            _options.ContextWindow > 0 ? "set for this conversation"
+            : _options.Provider?.ContextWindow > 0 ? "Context window of the provider's settings"
+            : _loadedContext > 0 ? "what the server says of the model (/models)"
+            : "not known: the server does not say it, so " + (IsLocal(_options.Provider?.BaseUrl) ? "65,536 is assumed for a local server" : "128,000 is assumed")
+              + ". Set Context window in the provider's settings (Settings > Providers) to the model's real limit";
 
         private static int Tokens(JObject message) => message.ToString(Formatting.None).Length / 4;
 
