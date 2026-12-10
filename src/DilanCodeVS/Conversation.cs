@@ -16,7 +16,14 @@ namespace DilanCodeVS
     internal sealed class Conversation : IDisposable
     {
         private const string AgentPrompt =
-            "You are running as an agent inside Visual Studio 2026, connected through the 'visualstudio' MCP server. " +
+            "You are running as an agent inside Visual Studio, connected through the 'visualstudio' MCP server. " +
+            DilanCodeVS.Core.Prompts.Conventions.Instruction + " " +
+            "First tell what the user wants. A question (why, how, what, is it...) gets an answer, not a change: what happens and why, with the " +
+            "evidence (file:line, values, results), and the change you would make, which you make only when they ask for it. Change code when " +
+            "the user asks for a change (fix, implement, add, change, do it...). " +
+            "When the user asks for something after Visual Studio finishes (a build, a test run, debugging: \"when it finishes building, run the " +
+            "tests\") or after a time, call waitFor and then do it; when you start something long, wait for it the same way. Never say something " +
+            "finished, passed or failed without having seen it in a tool result: the <ide_state> of a message is the state when it was sent. " +
             "Use its getSolutionInfo tool to learn the solution layout, findSymbols, findReferences (Shift+F12), findImplementations (Ctrl+F12) and callHierarchy to navigate code as a developer does (C#/VB and C/C++; better than Grep), " +
             "and buildSolution to compile. After changing code, build and fix the errors until the build succeeds before reporting completion. " +
             "Run tests with runTests and debug one with debugTest. findImplementations, callHierarchy, typeHierarchy and getProjectGraph explore the code. " +
@@ -37,7 +44,7 @@ namespace DilanCodeVS
 
         /// <summary>The instructions of the built-in agent, which works with any model and loads tools by domain.</summary>
         private const string BuiltInPrompt =
-            "\n\n# You are the agent built into Visual Studio 2026\n" +
+            "\n\n# You are the agent built into Visual Studio\n" +
             "Answer in the language of the user's latest message (code, names and quoted messages stay as they are).\n" +
             "You work inside the user's Visual Studio and see what they see. Each user message ends with an <ide_state> block: the active document, " +
             "the caret and the code on screen, the selection, where the mouse rested (with the symbol and any warning there), the Error List, the last " +
@@ -55,7 +62,7 @@ namespace DilanCodeVS
             "Code intelligence: mcp__visualstudio__getDiagnostics gives the errors and warnings of a file (compiler and analyzers), and " +
             "mcp__visualstudio__buildSolution builds with Visual Studio's MSBuild (use it instead of dotnet build). After changing code, build and fix " +
             "the errors before reporting completion.\n" +
-            "Failing tests: 1) run them with runTests (filter accepts several names separated by |); each failure " +
+            "To fix failing tests (when the user asks for a fix; a question about them gets an answer): 1) run them with runTests (filter accepts several names separated by |); each failure " +
             "says failsAt (the line of the solution's code where it fails) changedInBranch (which of those places the current branch or the changes not committed yet, staged or not, changed) and otherChangesInBranch (the code under test, when an " +
             "assertion fails, is often there). " +
             "2) Call mcp__visualstudio__branchChanges to see the branch's commits and changed lines, and with filePath the diff of a suspicious file: " +
@@ -111,7 +118,21 @@ namespace DilanCodeVS
         public string WorkingDirectory { get; set; }
         public bool ForkNext { get; set; }
         public bool UseWorktree { get; set; }
-        public bool Busy { get; private set; }
+        public bool Busy
+        {
+            get => _busy;
+            private set
+            {
+                if (_busy == value) return;
+                _busy = value;
+                System.Threading.Interlocked.Add(ref s_busy, value ? 1 : -1);
+            }
+        }
+        private bool _busy;
+        private static int s_busy;
+
+        /// <summary>Some conversation is working: the build errors and exceptions it meets are its own, not the user's.</summary>
+        public static bool AnyBusy => System.Threading.Volatile.Read(ref s_busy) > 0;
         /// <summary>Final text of the last turn.</summary>
         public string LastResult { get; private set; }
 
@@ -127,6 +148,14 @@ namespace DilanCodeVS
         /// applies the proposal with "Fix it". Set for each message sent.
         /// </summary>
         public bool ReadOnlyTurn { get; set; }
+        /// <summary>A tool the turn must call before it ends (a review: reportFindings); the built-in agent is reminded once.</summary>
+        public string RequiredTool { get; set; }
+
+        /// <summary>The message only asks something: edits are refused this turn with a note to answer first (set for each message).</summary>
+        public bool QuestionTurn { get; set; }
+
+        /// <summary>Why edits are refused in the turn that is running (taken when it starts; a message that steers it does not change it).</summary>
+        private string _turnNoEdits;
 
         private const string InvestigationOnly =
             "This is an investigation (Explain / Debug): do not change files. Put the change you would make in your answer (file, line, " +
@@ -169,7 +198,8 @@ namespace DilanCodeVS
         public async Task SetModeAsync(string mode)
         {
             Mode = mode;
-            if (_session?.IsRunning == true) await _session.SetPermissionModeAsync(mode);
+            // The Claude CLI does not know Unattended: it runs with acceptEdits and Dilan answers the rest.
+            if (_session?.IsRunning == true) await _session.SetPermissionModeAsync(_session is ClaudeSession ? Unattended.ForCli(mode) : mode);
         }
 
         public async Task SetModelAsync(string model)
@@ -196,9 +226,17 @@ namespace DilanCodeVS
                 return;
             }
             // A message sent during a turn (to steer it) does not start another one.
-            if (!Busy) _edited = false;
+            if (!Busy)
+            {
+                _edited = false;
+                _turnNoEdits = ReadOnlyTurn ? InvestigationOnly : QuestionTurn ? Core.Prompts.UserIntent.AnswerFirst : null;
+            }
             Busy = true;
-            if (session is NativeAgentSession native) native.BlockEdits = ReadOnlyTurn ? InvestigationOnly : null;
+            if (session is NativeAgentSession native)
+            {
+                native.BlockEdits = _turnNoEdits;
+                native.RequiredTool = RequiredTool;
+            }
             await session.SendUserMessageAsync(content, messageId);
         }
 
@@ -266,7 +304,7 @@ namespace DilanCodeVS
                 // later (after an error, "continue") must not go back to plan mode.
                 if ((string)message["type"] == "system" && ((string)message["subtype"] == "status" || init) && message["permissionMode"] is JValue mode
                     && !string.IsNullOrEmpty((string)mode))
-                    Mode = (string)mode;
+                    Mode = Unattended.FromCli((string)mode, Mode);
                 Track(message);
                 if (_package.Options.ShowShellOutput) _package.Run(() => _shell.ShowAsync(message));
                 _post("cli", new { message });
@@ -366,7 +404,7 @@ namespace DilanCodeVS
             {
                 ExecutablePath = executable,
                 WorkingDirectory = WorkingDirectory ?? folder,
-                PermissionMode = Mode,
+                PermissionMode = Unattended.ForCli(Mode),
                 Effort = Effort,
                 ForkSession = ForkNext,
                 Worktree = UseWorktree,
@@ -410,7 +448,7 @@ namespace DilanCodeVS
             var name = tool.Substring(prefix.Length);
             if (StandardReadOnly.Contains(name) || _package.Server.Tools.Any(t => t.Name == name && t.ReadOnly)) return true;
             // Building is part of the agent loop when the user already lets it edit without asking.
-            return name == "buildSolution" && (Mode == "acceptEdits" || Mode == "auto");
+            return name == "buildSolution" && (Mode == "acceptEdits" || Mode == "auto" || Mode == Unattended.Mode);
         }
 
         private static JObject MergeFile(JObject input, string file)
@@ -424,8 +462,10 @@ namespace DilanCodeVS
         {
             var tool = (string)request["tool_name"];
             var input = (JObject)request["input"];
-            if (ReadOnlyTurn && EditReasons.EditTools.Contains(tool)) return new PermissionDecision { DenyMessage = InvestigationOnly };
+            if (_turnNoEdits != null && EditReasons.EditTools.Contains(tool)) return new PermissionDecision { DenyMessage = _turnNoEdits };
             if (IsAutoAllowed(tool)) return new PermissionDecision { Allow = true };
+            // The user is away: nothing waits for them.
+            if (Mode == Unattended.Mode) return Unattended.Decide(tool, input);
 
             var id = Guid.NewGuid().ToString("N");
             var pending = new PendingPermission();

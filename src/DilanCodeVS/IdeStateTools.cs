@@ -325,9 +325,15 @@ namespace DilanCodeVS
             var build = _dte.Solution.SolutionBuild;
             switch (build.BuildState)
             {
-                case vsBuildState.vsBuildStateInProgress: text.Append("Last build: running now\n"); break;
+                case vsBuildState.vsBuildStateInProgress:
+                    text.Append("Last build: running now");
+                    if (_buildStarted is DateTime began) text.Append($" (started {began.ToLocalTime():HH:mm:ss}, {(int)(DateTime.UtcNow - began).TotalSeconds} s ago; waitFor \"build\" waits for it)");
+                    text.Append('\n');
+                    break;
                 case vsBuildState.vsBuildStateDone:
-                    text.Append("Last build: ").Append(build.LastBuildInfo == 0 ? "succeeded" : $"FAILED ({build.LastBuildInfo} project(s))").Append('\n');
+                    text.Append("Last build: ").Append(build.LastBuildInfo == 0 ? "succeeded" : $"FAILED ({build.LastBuildInfo} project(s))");
+                    if (_buildDone is DateTime ended) text.Append($" (ended {ended.ToLocalTime():HH:mm:ss})");
+                    text.Append('\n');
                     break;
                 default: text.Append("Last build: none in this session\n"); break;
             }
@@ -336,6 +342,7 @@ namespace DilanCodeVS
         /// <summary>The last test run of the agent (Test Explorer results are not available to extensions).</summary>
         private static void WriteTests(StringBuilder text, string root)
         {
+            if (Instance?._tests?.Running == true || Instance?._agentTestRuns > 0) text.Append("Tests: running now in Test Explorer (waitFor \"tests\" waits for them)\n");
             var last = LastTestRun;
             if (last == null || (DateTime.Now - last.Value.Time).TotalHours > 4) return;
             var (time, filter, report) = last.Value;

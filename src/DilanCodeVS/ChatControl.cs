@@ -49,7 +49,30 @@ namespace DilanCodeVS
             ChangeReview.Instance.Changed += PostPending;
             package.ProviderChanged += OnProviderChanged;
             package.SettingsChanged += PostSettings;
+            AgentTools.ConventionSuggested += OnConventionSuggested;
             if (_primary) ConnectVoice();
+        }
+
+        /// <summary>The agent proposes a convention: offered in the conversation of this window that is working, if any.</summary>
+        private void OnConventionSuggested(string rule)
+        {
+            _package.Run(async () =>
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                var tab = _conversations.FirstOrDefault(pair => pair.Value.Busy).Key;
+                if (tab != null) OfferConvention(tab, rule, true);
+            });
+        }
+
+        /// <summary>The card that offers to save a convention, unless it is saved already. The model's wording replaces Dilan's in a card still open.</summary>
+        private void OfferConvention(string tab, string rule, bool fromModel = false)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var folder = _package.Host.WorkspaceFolder;
+            if (folder != null && new[] { "CLAUDE.md", "CLAUDE.local.md" }.Any(name =>
+                    File.Exists(Path.Combine(folder, name)) && Core.Prompts.Conventions.Contains(File.ReadAllText(Path.Combine(folder, name)), rule)))
+                return;
+            PostTo(tab, "conventionOffer", new { rule, hasFolder = folder != null, fromModel });
         }
 
         private void OnLoaded(object sender, RoutedEventArgs e)
@@ -380,13 +403,30 @@ namespace DilanCodeVS
                 if (!text.StartsWith("/", StringComparison.Ordinal))
                     foreach (var block in await ExpandReferencesAsync(text))
                         content.Add(new JObject { ["type"] = "text", ["text"] = block });
+                // After a long IDE block small models answered in another language (Gemma in Italian to a question in Spanish):
+                // the user's own words, last, say which one. Blocks that start with < are not drawn in the chat.
+                // A message that may state a rule of the project: the reminder to offer saving it, next to the message.
+                string offerRule = null;
+                if (Core.Prompts.Conventions.MayTeach(text) && !text.StartsWith("/", StringComparison.Ordinal))
+                {
+                    content.Add(new JObject { ["type"] = "text", ["text"] = Core.Prompts.Conventions.Reminder });
+                    // Offered by Dilan from the user's own words, whatever the model does (a small one ignores the reminder).
+                    offerRule = Core.Prompts.Conventions.FromMessage(text);
+                }
+                if (content.Count > 1 && text.Length > 0 && !text.StartsWith("/", StringComparison.Ordinal))
+                    content.Add(new JObject { ["type"] = "text", ["text"] = Core.Prompts.UserIntent.LanguageReminder(text) });
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                if (offerRule != null) OfferConvention(tab, offerRule);
 
                 _package.Host.SaveAll();
                 var conversation = For(tab);
                 if (conversation.SessionId == null && _package.Options.PullBeforeFirstPrompt) await PullAsync(tab);
                 // Explain and Debug investigate: the agent proposes the change, the user applies it with "Fix it".
                 conversation.ReadOnlyTurn = (bool?)message["readOnly"] == true;
+                // A review must leave its findings where the user sees them (reportFindings), not only in the text.
+                conversation.RequiredTool = (string)message["requireTool"];
+                // A question gets an answer (cause, evidence, the change it would make), not edits.
+                conversation.QuestionTurn = Core.Prompts.UserIntent.IsQuestion(text);
                 await conversation.SendAsync(content, (string)message["messageId"]);
             }
             catch (Exception ex)
@@ -399,10 +439,19 @@ namespace DilanCodeVS
         /// <summary>Sends a request from a Visual Studio menu to the active tab.</summary>
         public void Ask(string prompt) => Post("prompt", new { text = prompt });
 
+        /// <summary>
+        /// A request that starts from what Visual Studio shows (extra: the evidence). readOnly: it investigates and ends with Fix it,
+        /// which sends <paramref name="followUp"/> in the same conversation.
+        /// </summary>
+        internal void AskWith(string text, string extra, bool readOnly, string followUp) =>
+            Post("prompt", new { text, extra, readOnly, followUp = readOnly ? followUp : null });
+
         // ---------- remote control (development, see RemoteControl) ----------
 
         /// <summary>Sends a prompt as if the user typed it, in the active tab or in a new one.</summary>
-        internal void RemoteAsk(string text, bool newTab, string effort = null) => Post("remote", new { text, newTab, effort });
+        internal void RemoteAsk(string text, bool newTab, string effort = null, string mode = null) => Post("remote", new { text, newTab, effort, mode });
+
+        internal void RemoteNightShift(JArray tasks) => Post("nightShift", new { tasks });
 
         internal bool RemoteAnswer(string id, bool allow, string reason = null)
         {
@@ -496,10 +545,14 @@ namespace DilanCodeVS
             Post("sessions", new
             {
                 archived = state.Archived.Count,
+                // Archived ones open in a tab: Clear all keeps them too, and says how many.
+                archivedOpen = state.Archived.Count(IsOpen),
                 sessions = state.Decorate(all).Select(s => new
                 {
                     id = s.Id, title = s.Title, date = s.LastWriteUtc.ToLocalTime().ToString("g"),
                     group = state.Groups.TryGetValue(s.Id, out var group) ? group : "",
+                    // Open in a tab: shown apart, cannot be deleted until the tab is closed, a click goes to its tab.
+                    tab = TabOf(s.Id),
                 }),
             });
         }
@@ -578,6 +631,7 @@ namespace DilanCodeVS
         public void Dispose()
         {
             ChangeReview.Instance.Changed -= PostPending;
+            AgentTools.ConventionSuggested -= OnConventionSuggested;
             _package.ProviderChanged -= OnProviderChanged;
             _package.SettingsChanged -= PostSettings;
             if (_primary)

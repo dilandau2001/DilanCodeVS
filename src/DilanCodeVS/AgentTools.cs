@@ -45,6 +45,7 @@ namespace DilanCodeVS
             Microsoft.Assumes.Present(components);
             var tools = new AgentTools(host, dte, components.GetService<VisualStudioWorkspace>());
             tools.WatchBuilds();
+            tools._tests = TestExplorerBridge.WatchActivity();
             Instance = tools;
             return tools.Describe();
         }
@@ -52,7 +53,7 @@ namespace DilanCodeVS
         private IReadOnlyList<IdeTool> Describe()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            return CoreTools().Concat(StateTools()).Concat(CodeTools()).Concat(TestTools()).Concat(DebuggerTools()).Concat(InfoTools()).Concat(ReviewTools()).Concat(ProfilingTools()).Concat(RefactorTools()).Concat(UiTools()).ToList();
+            return CoreTools().Concat(StateTools()).Concat(WaitTools()).Concat(CodeTools()).Concat(TestTools()).Concat(DebuggerTools()).Concat(InfoTools()).Concat(ReviewTools()).Concat(ProfilingTools()).Concat(RefactorTools()).Concat(UiTools()).ToList();
         }
 
         private IdeTool[] CoreTools() => new[]
@@ -192,10 +193,10 @@ namespace DilanCodeVS
         {
             if (!rebuild && !force && await LastFailedBuildAsync(ct) is JObject last) return last;
             var stopped = await EndDebuggingAsync(ct);
-            return WithNote(await BuildOnlyAsync(projectName, rebuild, ct), stopped);
+            return WithNote(await BuildOnlyAsync(projectName, rebuild, ct, force), stopped);
         }
 
-        private async System.Threading.Tasks.Task<JToken> BuildOnlyAsync(string projectName, bool rebuild, CancellationToken ct)
+        private async System.Threading.Tasks.Task<JToken> BuildOnlyAsync(string projectName, bool rebuild, CancellationToken ct, bool force = false)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
             if (!_dte.Solution.IsOpen) throw new InvalidOperationException("No solution is open. Build from the shell instead.");
@@ -206,7 +207,7 @@ namespace DilanCodeVS
                 await WaitForBuildAsync(ct, cancelOnStop: false);
                 if (await LastFailedBuildAsync(ct) is JObject running) return running;
             }
-            if (!rebuild && await LastFailedBuildAsync(ct) is JObject last) return last;
+            if (!rebuild && !force && await LastFailedBuildAsync(ct) is JObject last) return last;
             _host.SaveAll();
 
             if (rebuild)
@@ -265,6 +266,7 @@ namespace DilanCodeVS
 
         // When the last build or rebuild ended (UTC), from Visual Studio's events: the user's builds count too.
         private DateTime? _buildDone;
+        private DateTime? _buildStarted;
         private BuildEvents _buildEvents;
 
         private void WatchBuilds()
@@ -272,7 +274,7 @@ namespace DilanCodeVS
             ThreadHelper.ThrowIfNotOnUIThread();
             // The events object must be kept, or the COM wrapper is collected and the events stop.
             _buildEvents = _dte.Events.BuildEvents;
-            _buildEvents.OnBuildBegin += (scope, action) => _buildDone = null;
+            _buildEvents.OnBuildBegin += (scope, action) => { _buildDone = null; _buildStarted = DateTime.UtcNow; };
             _buildEvents.OnBuildDone += (scope, action) =>
                 _buildDone = action == vsBuildAction.vsBuildActionBuild || action == vsBuildAction.vsBuildActionRebuildAll ? DateTime.UtcNow : (DateTime?)null;
         }
@@ -305,11 +307,44 @@ namespace DilanCodeVS
                 try { if (File.GetLastWriteTimeUtc(file) > since) return null; }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is NotSupportedException) { }
             }
+            // The index can be older than a file just created (an SDK project compiles every file in its folder): the project
+            // folders are looked at too, without their build output.
+            if (ChangedUnder(projects.Select(Path.GetDirectoryName).Where(d => !string.IsNullOrEmpty(d)).Distinct(StringComparer.OrdinalIgnoreCase), since, ct)) return null;
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
             var result = BuildResult(null);
             result["reused"] = $"Not built again: the build that ended at {done.ToLocalTime():HH:mm:ss} failed and no file changed since, so these are its errors. " +
                                "Fix them and call buildSolution again (force: true builds anyway).";
             return result;
+        }
+
+        private static readonly HashSet<string> NotSource = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "bin", "obj", ".vs", ".git", "node_modules", "packages", "TestResults" };
+
+        /// <summary>Whether a file under those folders (not build output) was written after that time.</summary>
+        internal static bool ChangedUnder(IEnumerable<string> folders, DateTime sinceUtc, CancellationToken ct)
+        {
+            var pending = new Stack<string>(folders);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var looked = 0;
+            while (pending.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                var folder = pending.Pop();
+                if (!seen.Add(folder)) continue;
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(folder))
+                    {
+                        if (File.GetLastWriteTimeUtc(file) > sinceUtc) return true;
+                        // A huge tree: building is cheaper than looking at all of it.
+                        if (++looked > 20000) return true;
+                    }
+                    foreach (var sub in Directory.EnumerateDirectories(folder))
+                        if (!NotSource.Contains(Path.GetFileName(sub))) pending.Push(sub);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is NotSupportedException) { }
+            }
+            return false;
         }
 
         private async Task WaitForBuildAsync(CancellationToken ct, bool cancelOnStop = true)

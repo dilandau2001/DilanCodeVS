@@ -95,7 +95,7 @@ namespace DilanCodeVS
         public AgentEngine AgentEngine { get; set; }
 
         [Category(General), DisplayName("Initial permission mode")]
-        [Description("How new conversations start: default (ask before edits), acceptEdits (edit automatically), plan (plan first, no changes) or auto. bypassPermissions only if it is allowed below. The mode can also be changed for each conversation in the chat.")]
+        [Description("How new conversations start: default (ask before edits), acceptEdits (edit automatically), plan (plan first, no changes), auto, or unattended (never asks: edits, commands, builds and tests run alone; what cannot be undone is left for you). bypassPermissions only if it is allowed below. The mode can also be changed for each conversation in the chat.")]
         public string PermissionMode { get; set; } = "default";
 
         [Category(General), DisplayName("Allow bypass permissions mode")]
@@ -195,6 +195,10 @@ namespace DilanCodeVS
         [Category(Editor), DisplayName("Offer help when stopping on an exception")]
         [Description("While debugging, shows a bar above the editor with 'Ask Dilan' and 'Fix with Dilan' when Visual Studio stops on an exception.")]
         public bool OfferHelpOnException { get; set; } = true;
+
+        [Category(Editor), DisplayName("Offer help when a build fails")]
+        [Description("When a build you started fails, shows a bar with 'Fix with Dilan' and 'Ask Dilan', which start from all its errors and the code they point at. Nothing is asked to the model until you click.")]
+        public bool OfferHelpOnBuildFailure { get; set; } = true;
 
         // ----- Automation -----
 

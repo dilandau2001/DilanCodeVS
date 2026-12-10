@@ -29,6 +29,14 @@ namespace DilanCodeVS
                 case "status":
                     return await StatusAsync(package);
 
+                case "nightShift":
+                {
+                    RequireLocalModel(package);
+                    var window = await package.ShowPanelAsync();
+                    await package.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+                    window.Chat.RemoteNightShift(request["tasks"] as JArray ?? new JArray());
+                    return new JObject { ["sent"] = true };
+                }
                 case "ask":
                 {
                     var text = (string)request["text"];
@@ -36,7 +44,7 @@ namespace DilanCodeVS
                     RequireLocalModel(package);
                     var window = await package.ShowPanelAsync();
                     await package.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
-                    window.Chat.RemoteAsk(text, (bool?)request["newTab"] ?? false, (string)request["effort"]);
+                    window.Chat.RemoteAsk(text, (bool?)request["newTab"] ?? false, (string)request["effort"], (string)request["mode"]);
                     return new JObject { ["sent"] = true };
                 }
 
@@ -111,6 +119,34 @@ namespace DilanCodeVS
                     return new JObject { ["suggestionVisible"] = view != null && InlineSuggestion.For(view).IsVisible, ["line"] = LineText(package) };
                 }
 
+                case "fixFailingTests":
+                {
+                    RequireLocalModel(package);
+                    var window = await package.ShowPanelAsync();
+                    await package.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+                    package.Run(() => window.Chat.FixFailingTestsAsync(1, 0, (string)request["mode"], (string)request["filter"]));
+                    return new JObject { ["started"] = true };
+                }
+                case "reviewBranch":
+                {
+                    RequireLocalModel(package);
+                    var window = await package.ShowPanelAsync();
+                    await package.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+                    window.Chat.ReviewBranch();
+                    return new JObject { ["started"] = true };
+                }
+                case "writeTests":
+                {
+                    // Write Unit Tests of a file (or lines first-last of it), as from the editor or Solution Explorer.
+                    RequireLocalModel(package);
+                    var path = (string)request["path"];
+                    var scope = new Core.Prompts.UncoveredCode.Scope { File = path, FirstLine = (int?)request["first"] ?? 1, LastLine = (int?)request["last"] ?? int.MaxValue };
+                    scope.About = request["first"] != null ? $"lines {scope.FirstLine}-{scope.LastLine} of {path}" : "the file " + path;
+                    var window = await package.ShowPanelAsync();
+                    await package.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+                    window.Chat.WriteTests(new System.Collections.Generic.List<Core.Prompts.UncoveredCode.Scope> { scope }, scope.About);
+                    return new JObject { ["started"] = true };
+                }
                 case "testAction":
                 {
                     // Explain, Debug, Profile or Fix with Dilan of tests named here, as from Test Explorer with them selected.

@@ -161,32 +161,27 @@ namespace DilanCodeVS
                     if (folder == null) break;
                     var id = (string)message["id"];
                     // A conversation open in a tab keeps writing to its file: it is closed first.
-                    if (_conversations.Values.Any(c => string.Equals(c.SessionId, id, StringComparison.OrdinalIgnoreCase)))
+                    if (IsOpen(id))
                     {
-                        Post("voiceNotice", new { text = "That conversation is open in a tab: close the tab first, then delete it." });
+                        Post("sessionsNotice", new { text = "That conversation is open in a tab: close the tab first, then delete it." });
                         break;
                     }
-                    // To the Recycle Bin, not deleted for good: a conversation deleted by mistake can be restored.
-                    foreach (var path in SessionHistory.Files(folder, id))
-                    {
-                        try
-                        {
-                            if (File.Exists(path))
-                                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-                            else
-                                Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-                        }
-                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is OperationCanceledException)
-                        {
-                            Post("voiceNotice", new { text = "Could not delete the conversation: " + ex.Message });
-                        }
-                    }
-                    var state = State(folder);
-                    state.Names.Remove(id);
-                    state.Groups.Remove(id);
-                    state.Archived.Remove(id);
-                    TrySave(state, folder);
+                    DeleteSessions(folder, new[] { id });
                     ListSessions();
+                    break;
+                }
+                case "deleteAllSessions":
+                {
+                    if (folder == null) break;
+                    // All of them, archived too, except those open in a tab (they keep writing to their files).
+                    var ids = SessionHistory.List(folder, int.MaxValue).Select(s => s.Id).ToList();
+                    var open = ids.Where(IsOpen).ToList();
+                    var deleted = ids.Except(open, StringComparer.OrdinalIgnoreCase).ToList();
+                    DeleteSessions(folder, deleted);
+                    ListSessions();
+                    // Said in the list itself (a note in the tab behind it was never seen).
+                    Post("sessionsNotice", new { text = (deleted.Count > 0 ? $"🗑 {deleted.Count} conversation(s) sent to the Recycle Bin." : "Nothing was deleted.") +
+                        (open.Count > 0 ? $" {open.Count} open in a tab were kept (marked ● open): close their tabs to delete them." : "") });
                     break;
                 }
                 case "renameSession":
@@ -230,6 +225,21 @@ namespace DilanCodeVS
                     break;
                 case "build":
                     await BuildAfterEditsAsync(tab);
+                    break;
+                case "reviewBranch":
+                    ReviewBranch();
+                    break;
+                case "saveConvention":
+                    SaveConvention(tab, (string)message["rule"], (string)message["where"] == "local");
+                    break;
+                case "coverageCheck":
+                    await CoverageCheckAsync(tab, (string)message["id"]);
+                    break;
+                case "fixFailingTests":
+                    await FixFailingTestsAsync((int?)message["round"] ?? 1, (int?)message["previous"] ?? 0, (string)message["mode"], (string)message["filter"]);
+                    break;
+                case "verify":
+                    await VerifyAsync(tab, (string)message["id"], (string)message["filter"]);
                     break;
                 case "control":
                     await ControlRequestAsync(tab, message);
@@ -412,6 +422,30 @@ namespace DilanCodeVS
                 return dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK ? dialog.SelectedPath : null;
         }
 
+        /// <summary>
+        /// A convention the user chose to keep: in the project's CLAUDE.md (shared, usually committed) or CLAUDE.local.md (only
+        /// this user), under "## Conventions". Both are read by Dilan's agent and Claude Code at the start of each conversation.
+        /// </summary>
+        private void SaveConvention(string tab, string rule, bool local)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var folder = _package.Host.WorkspaceFolder;
+            if (folder == null) { PostTo(tab, "info", new { text = "Open a solution or folder to save conventions in it." }); return; }
+            var path = Path.Combine(folder, local ? "CLAUDE.local.md" : "CLAUDE.md");
+            try
+            {
+                var content = File.Exists(path) ? File.ReadAllText(path) : "";
+                var updated = Core.Prompts.Conventions.Add(content, rule);
+                if (updated == null) { PostTo(tab, "conventionSaved", new { text = $"Already in {Path.GetFileName(path)}.", path }); return; }
+                File.WriteAllText(path, updated, new System.Text.UTF8Encoding(false));
+                PostTo(tab, "conventionSaved", new { text = $"📌 Saved in {Path.GetFileName(path)} (## Conventions): the next conversations follow it.", path });
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                PostTo(tab, "info", new { text = "Could not save the convention: " + ex.Message });
+            }
+        }
+
         private void OpenOrCreate(string path, string initial)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
@@ -504,6 +538,93 @@ namespace DilanCodeVS
             PostTo(tab, "info", new { text = $"{command} (exit code {code})\n{output}" });
         }
 
+        /// <summary>Builds and runs the tests without the model, and tells the page what really happened (the night shift).</summary>
+        private async Task VerifyAsync(string tab, string id, string filter = null)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            JObject build = null, tests = null;
+            var tools = _package.Server.Tools;
+            try
+            {
+                var builder = tools.FirstOrDefault(t => t.Name == "buildSolution");
+                if (builder != null) build = await builder.InvokeAsync(new JObject(), _package.DisposalToken) as JObject;
+                var runner = tools.FirstOrDefault(t => t.Name == "runTests");
+                // A group of failing tests is checked by running only its tests.
+                var only = string.IsNullOrWhiteSpace(filter) ? new JObject() : new JObject { ["filter"] = filter };
+                if (runner != null && (bool?)build?["succeeded"] == true) tests = await runner.InvokeAsync(only, _package.DisposalToken) as JObject;
+            }
+            catch (InvalidOperationException ex) { build = build ?? new JObject { ["error"] = ex.Message }; tests = tests ?? (build["error"] == null ? new JObject { ["error"] = ex.Message } : null); }
+            var (ok, text) = Core.Prompts.Verification.Summarize(build, tests);
+            PostTo(tab, "verified", new { id, ok, text });
+        }
+
+        /// <summary>
+        /// Fix failing tests: Dilan runs them first (no model). A few are fixed in one conversation; more are grouped by likely
+        /// cause and each group goes to a conversation of its own, so no context has to hold them all. After each round Dilan runs
+        /// them again: another round while some still fail and the last one fixed some.
+        /// </summary>
+        internal async Task FixFailingTestsAsync(int round, int previous, string mode, string filter = null)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            const int MaxRounds = 5;
+            Post(round == 1 ? "preparing" : "fixQueueEnd", new { text = round == 1
+                ? "⏳ Running the tests first, to see which fail and group them by cause…"
+                : $"⏳ Round {round - 1} ended: running the tests again…" });
+            JObject run = null;
+            string error = null;
+            try
+            {
+                using (var limit = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(20)))
+                {
+                    // Only the tests the user chose, when they chose some (Test Explorer).
+                    var only = string.IsNullOrWhiteSpace(filter) ? new JObject() : new JObject { ["filter"] = filter };
+                    var result = await _package.Server.CallAsync("runTests", only, limit.Token);
+                    var text = string.Join("\n", (result["content"] as JArray ?? new JArray()).Select(c => (string)c["text"]));
+                    try { run = JObject.Parse(text); }
+                    catch (Newtonsoft.Json.JsonException) { error = text; }
+                }
+            }
+            catch (Exception ex) when (!(ex is OutOfMemoryException)) { error = ex.Message; }
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            if (run == null || (bool?)run["succeeded"] == false)
+            {
+                // It does not build, or the tests could not run: one conversation, from what happened.
+                if (round == 1) Post("prompt", new { text = "Run the tests with runTests and fix the failing ones until they all pass.", extra = "<test_run>\n" + (error ?? run?.ToString()) + "\n</test_run>" });
+                else Post("fixQueueEnd", new { text = "The tests could not run after the round (" + (error ?? "the build failed") + "). Dilan stops here." });
+                return;
+            }
+            var failures = Core.Prompts.FailingTestGroups.Read(run);
+            var failed = (int?)run["failed"] ?? failures.Count;
+            if (failed == 0)
+            {
+                Post("fixQueueEnd", new { text = round == 1 ? $"✅ All {(int?)run["total"] ?? 0} tests pass: nothing to fix." : $"✅ All {(int?)run["total"] ?? 0} tests pass now." });
+                return;
+            }
+            if (round > 1 && (failed >= previous || round > MaxRounds))
+            {
+                Post("fixQueueEnd", new { text = $"⚠️ {failed} tests still fail ({(failed >= previous ? "the last round fixed none" : "after " + MaxRounds + " rounds")}), so Dilan stops here. " +
+                                                 "The conversation of each group says what it found." });
+                return;
+            }
+            if (round == 1 && failed <= Core.Prompts.FailingTestGroups.OneConversation && failures.Count == failed)
+            {
+                var all = new Core.Prompts.FailingTestGroups.Group();
+                all.Tests.AddRange(failures);
+                Post("prompt", new { text = Core.Prompts.FailingTestGroups.Prompt(all, 1, 1).Replace(" (group 1 of 1; the other groups are fixed in other conversations, leave them alone)", "") });
+                return;
+            }
+            var groups = Core.Prompts.FailingTestGroups.Make(failures);
+            var seen = failures.Count < failed ? $" (the details of {failures.Count}; the rest go in the next round)" : "";
+            Post("fixQueue", new
+            {
+                round, failed, mode, filter,
+                text = $"{failed} tests fail{seen}. Dilan grouped them by likely cause in {groups.Count} group(s): each one is fixed in a conversation of its own " +
+                       "(a clean context) and checked by running only its tests. Then Dilan runs them all again.",
+                groups = groups.Select((g, i) => new { title = g.Title, prompt = Core.Prompts.FailingTestGroups.Prompt(g, i + 1, groups.Count), filter = g.Filter }),
+            });
+        }
+
         private async Task TestAfterEditsAsync(string tab)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -574,6 +695,48 @@ namespace DilanCodeVS
                 System.Diagnostics.Debug.WriteLine("[Dilan] notification sound: " + ex.Message);
             }
             System.Media.SystemSounds.Asterisk.Play();
+        }
+
+        private bool IsOpen(string sessionId) => TabOf(sessionId) != null;
+
+        /// <summary>The tab where that conversation is open, or null.</summary>
+        private string TabOf(string sessionId) =>
+            _conversations.FirstOrDefault(pair => string.Equals(pair.Value.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)).Key;
+
+        /// <summary>
+        /// The conversations to the Recycle Bin, not deleted for good (one deleted by mistake can be restored), with their names,
+        /// groups and archived marks.
+        /// </summary>
+        private void DeleteSessions(string folder, IReadOnlyCollection<string> ids)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var failed = 0;
+            string problem = null;
+            foreach (var id in ids)
+                foreach (var path in SessionHistory.Files(folder, id))
+                {
+                    try
+                    {
+                        if (File.Exists(path))
+                            Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                        else if (Directory.Exists(path))
+                            Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is OperationCanceledException)
+                    {
+                        failed++;
+                        problem = ex.Message;
+                    }
+                }
+            if (failed > 0) Post("sessionsNotice", new { text = (ids.Count == 1 ? "Could not delete the conversation: " : $"Could not delete {failed} file(s): ") + problem });
+            var state = State(folder);
+            foreach (var id in ids)
+            {
+                state.Names.Remove(id);
+                state.Groups.Remove(id);
+                state.Archived.Remove(id);
+            }
+            TrySave(state, folder);
         }
 
         /// <summary>The chat page has the keyboard focus (it says so on focus and blur).</summary>

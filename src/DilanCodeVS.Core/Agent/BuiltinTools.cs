@@ -25,7 +25,7 @@ namespace DilanCodeVS.Core.Agent
 
         /// <summary>Shown to the user next to the change (💡), to decide whether to keep it or undo it.</summary>
         private const string ReasonParameter =
-            "reason:string:For the user, one or two sentences: what causes the problem and why this change fixes it (for example, whether the code or the test was wrong and how you know).";
+            "reason:string:For the user, one or two sentences: what causes the problem and why this change fixes it (for example, whether the code or the test was wrong and how you know), or what the change is for!";
 
         public static IReadOnlyList<AgentTool> All() => new[]
         {

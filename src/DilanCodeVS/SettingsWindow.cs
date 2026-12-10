@@ -211,7 +211,7 @@ namespace DilanCodeVS
                 else if (property.Name == nameof(DilanOptions.PermissionMode))
                 {
                     var combo = new ComboBox { Width = 260, HorizontalAlignment = HorizontalAlignment.Left };
-                    foreach (var mode in new[] { "default", "acceptEdits", "plan", "auto", "bypassPermissions" }) combo.Items.Add(mode);
+                    foreach (var mode in new[] { "default", "acceptEdits", "plan", "auto", "unattended", "bypassPermissions" }) combo.Items.Add(mode);
                     combo.SelectedItem = (string)value;
                     combo.SelectionChanged += (s, e) => _values[property] = combo.SelectedItem as string ?? "default";
                     control = combo;

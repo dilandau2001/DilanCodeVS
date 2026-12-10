@@ -19,7 +19,8 @@
   <nav id="tabs"></nav>
   <div id="menu" hidden></div>
   <div id="sessions" hidden>
-    <div id="sessionsHead"><strong>Conversations</strong><input id="sessionSearch" type="text" placeholder="Search…"><button id="sessionsClose" title="Back to the conversation (Esc)">✕</button></div>
+    <div id="sessionsHead"><strong>Conversations</strong><input id="sessionSearch" type="text" placeholder="Search…"><button id="sessionsClear" title="Delete all the conversations of this solution (to the Recycle Bin)">🗑 Clear all</button><button id="sessionsClose" title="Back to the conversation (Esc)">✕</button></div>
+    <div id="sessionsNote" hidden></div>
     <div id="sessionRows"></div>
   </div>
   <button id="pinned" title="Go to this message" hidden></button>
@@ -63,6 +64,7 @@
         <option value="acceptEdits">Edit automatically</option>
         <option value="plan">Plan mode</option>
         <option value="auto">Auto</option>
+        <option value="unattended">Unattended (never asks)</option>
       </select>
       <select id="providerSelect" title="Provider (configure them in Settings)"></select>
       <select id="model" title="Model of the provider"><option value="">Default model</option></select>
@@ -86,5 +88,6 @@
   </footer>
   <script src="app.js"></script>
   <script src="extras.js"></script>
+  <script src="nightshift.js"></script>
 </body>
 </html>

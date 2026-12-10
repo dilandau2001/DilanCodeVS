@@ -21,8 +21,8 @@ using Span = Microsoft.VisualStudio.Text.Span;
 namespace DilanCodeVS
 {
     /// <summary>
-    /// Links in the information shown when hovering code: "Fix with Dilan" and "Explain with Dilan" on an error or
-    /// warning, otherwise "Explain with Dilan" for the identifier.
+    /// Links in the information shown when hovering code: "Fix with Dilan" and "Explain with Dilan" on an error,
+    /// warning or suggestion (a code smell), otherwise "Explain with Dilan" for the identifier.
     /// </summary>
     [Export(typeof(IAsyncQuickInfoSourceProvider))]
     [Name("ClaudeQuickInfo")]
@@ -123,7 +123,10 @@ namespace DilanCodeVS
                 return new QuickInfoItem(span, link);
             }
 
-            /// <summary>The error or warning squiggle under the point (not suggestions) and its message, if any.</summary>
+            /// <summary>
+            /// The squiggle under the point and its message, if any: an error or warning first, else a suggestion (the dotted
+            /// code smells of the analyzers).
+            /// </summary>
             private (Span? span, string message) ProblemAt(SnapshotPoint point, ITextView view)
             {
                 var around = new SnapshotSpan(point.Snapshot, point.Position, point.Position < point.Snapshot.Length ? 1 : 0);
@@ -153,7 +156,7 @@ namespace DilanCodeVS
                 catch (Exception) { /* the buffer aggregator below */ }
                 aggregators.Add(_errors);
 
-                (Span? span, string message) best = (null, null);
+                (Span? span, string message) best = (null, null), suggestion = (null, null);
                 foreach (var aggregator in aggregators)
                 {
                     IEnumerable<IMappingTagSpan<IErrorTag>> tags;
@@ -162,15 +165,20 @@ namespace DilanCodeVS
                     foreach (var tag in tags)
                     {
                         var type = tag.Tag.ErrorType;
-                        if (type == PredefinedErrorTypeNames.Suggestion || type == PredefinedErrorTypeNames.HintedSuggestion) continue;
+                        var weak = type == PredefinedErrorTypeNames.Suggestion || type == PredefinedErrorTypeNames.HintedSuggestion;
                         var spans = tag.Span.GetSpans(point.Snapshot);
                         if (spans.Count == 0) continue;
                         var message = Text(tag.Tag.ToolTipContent);
+                        if (weak)
+                        {
+                            if (!suggestion.span.HasValue || (suggestion.message == null && message != null)) suggestion = (spans[0].Span, message);
+                            continue;
+                        }
                         if (message != null) return (spans[0].Span, message);
                         if (!best.span.HasValue) best = (spans[0].Span, null);
                     }
                 }
-                return best;
+                return best.span.HasValue ? best : suggestion;
             }
 
             /// <summary>
@@ -189,7 +197,8 @@ namespace DilanCodeVS
                     if (model != null)
                         foreach (var diagnostic in model.GetDiagnostics(new TextSpan(line.Start.Position, line.Length), ct))
                         {
-                            if (diagnostic.Severity < DiagnosticSeverity.Warning || !diagnostic.Location.IsInSource) continue;
+                            // Info too: the suggestions (code smells) can be fixed as well; hidden ones have no squiggle.
+                            if (diagnostic.Severity < DiagnosticSeverity.Info || !diagnostic.Location.IsInSource) continue;
                             var span = diagnostic.Location.SourceSpan;
                             if (point.Position < span.Start || point.Position > span.End) continue;
                             found.Add((new Span(span.Start, Math.Max(1, span.Length)), diagnostic.Id + ": " + diagnostic.GetMessage()));
@@ -208,11 +217,12 @@ namespace DilanCodeVS
                     {
                         var item = items.Item(i);
                         if (item.Line - 1 != line.LineNumber || !string.Equals(item.FileName, path, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (item.ErrorLevel == vsBuildErrorLevel.vsBuildErrorLevelLow) continue;
                         var column = item.Column - 1;
                         var inWord = column >= start && column <= Math.Max(start, end);
                         var wordLength = Math.Max(1, end - start);
                         if (!inWord && found.Count > 0) continue;
+                        // A message (a suggestion) only where its column is: it must not take every hover of its line.
+                        if (!inWord && item.ErrorLevel == vsBuildErrorLevel.vsBuildErrorLevelLow) continue;
                         // Without a column in the word the whole line is a fair guess when the mouse is on it.
                         found.Add((inWord ? new Span(line.Start.Position + start, wordLength) : new Span(line.Start.Position, Math.Max(1, line.Length)), item.Description));
                     }

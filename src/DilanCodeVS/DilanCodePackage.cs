@@ -29,6 +29,7 @@ namespace DilanCodeVS
         private static readonly Guid CommandSet = new Guid("b2a9c6e4-7d15-4f3a-8c90-51e6d2a7f3b8");
         private DispatcherTimer _selectionTimer;
         private ExceptionHelp _exceptionHelp;
+        private BuildHelp _buildHelp;
         private string _lastSelectionKey;
         private readonly List<string> _temporaryFiles = new List<string>();
 
@@ -67,7 +68,7 @@ namespace DilanCodeVS
             AddCommand(commands, 0x0102, MentionSelectionAsync);
             AddCommand(commands, 0x0103, () => AskAboutSelectionAsync(DilanCodeVS.Core.Prompts.DilanAction.Explain));
             AddCommand(commands, 0x0104, () => AskAboutSelectionAsync(DilanCodeVS.Core.Prompts.DilanAction.FindAndFixBugs));
-            AddCommand(commands, 0x0105, () => AskAboutSelectionAsync(DilanCodeVS.Core.Prompts.DilanAction.WriteTests));
+            AddCommand(commands, 0x0105, WriteTestsForSelectionAsync);
             AddCommand(commands, 0x0106, () => AskAsync("Build the solution (an incremental build, as Visual Studio does after a change: not a rebuild) and fix all the errors until it builds without errors."));
             AddCommand(commands, 0x0107, SuggestAsync);
             AddCommand(commands, 0x0108, () => AskAsync("Use debugState to see where the debugger is paused, explain the exception or state, find the cause and propose a fix."));
@@ -85,6 +86,7 @@ namespace DilanCodeVS
             catch (Exception ex) when (!(ex is OutOfMemoryException)) { ActivityLog.TryLogError("DilanCodeVS", "Test Explorer and Git menus: " + ex); }
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
             _exceptionHelp = new ExceptionHelp(this, (EnvDTE.DTE)await GetServiceAsync(typeof(EnvDTE.DTE)));
+            _buildHelp = new BuildHelp(this, (EnvDTE.DTE)await GetServiceAsync(typeof(EnvDTE.DTE)));
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
 
             Microsoft.VisualStudio.Shell.Events.SolutionEvents.OnAfterOpenSolution += (s, e) => OnWorkspaceChanged();
@@ -156,6 +158,21 @@ namespace DilanCodeVS
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync();
             InlineSuggestion.ForActiveView(Host)?.Request();
+        }
+
+        internal async Task AskWithAsync(string text, string extra, bool readOnly, string followUp)
+        {
+            var window = await ShowPanelAsync();
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            window.Chat.AskWith(text, extra, readOnly, followUp);
+        }
+
+        /// <summary>Write Unit Tests for that code, starting from the lines no test runs (Dilan measures them first).</summary>
+        internal async Task WriteTestsAsync(System.Collections.Generic.List<DilanCodeVS.Core.Prompts.UncoveredCode.Scope> scopes, string about)
+        {
+            var window = await ShowPanelAsync();
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            window.Chat.WriteTests(scopes, about);
         }
 
         internal async Task AskAsync(string prompt)

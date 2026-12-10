@@ -350,6 +350,14 @@ namespace DilanCodeVS.Core.Agent
                 var usedTools = false;
                 var overflowRetried = false;
                 _userWrote = false;
+                _reasonAsked = false;
+                string failedCheck = null;
+                var failedCheckTold = false;
+                var required = RequiredTool;
+                var requiredTold = false;
+                // After a build or test run passes: how many calls only looked at things since (null: none passed, or it edited again).
+                int? readsSincePass = null;
+                var passTold = false;
                 while (steps < MaxSteps)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -460,6 +468,8 @@ namespace DilanCodeVS.Core.Agent
                         continue;
                     }
                     var calls = kept.OfType<JObject>().Where(b => (string)b["type"] == "tool_use").ToList();
+                    // What it said before its calls: the why of an edit, when the edit itself does not say it.
+                    _saidBeforeTools = kept.OfType<JObject>().Where(b => (string)b["type"] == "text").Sum(b => ((string)b["text"] ?? "").Trim().Length) >= 20;
                     if (calls.Count == 0)
                     {
                         // A Stop hook may send the agent back to work, once.
@@ -490,6 +500,22 @@ namespace DilanCodeVS.Core.Agent
                             }, Guid.NewGuid().ToString());
                             continue;
                         }
+                        // The turn has to leave something with a tool (a review: its findings next to the lines) and it did not.
+                        if (required != null && !requiredTold)
+                        {
+                            requiredTold = true;
+                            Nudge("[Dilan] You have not called " + required + ". Call it now with what you found (the user sees it next to " +
+                                  "the code, not only in your answer), then end with your answer.");
+                            continue;
+                        }
+                        // Its last build or test run failed and it stops: once, so it fixes it or says so plainly instead of "it passes".
+                        if (failedCheck != null && !failedCheckTold)
+                        {
+                            failedCheckTold = true;
+                            Nudge("[Dilan] " + failedCheck + " Fix it and run it again; if you stop without fixing it, say plainly in your " +
+                                  "answer that it still fails and why. Never say it passes or builds unless the last run says so.");
+                            continue;
+                        }
                         // It used tools and stops: ask whether what the user asked is done; if not, back to work with the next step.
                         if (_options.CheckDone && usedTools && doneChecks < MaxDoneChecks)
                         {
@@ -516,10 +542,23 @@ namespace DilanCodeVS.Core.Agent
                         var result = repeated.Reply ?? await RunToolAsync(call, tools, null, ct).ConfigureAwait(false);
                         if (repeated.Reply == null) repeats.Record(call, tools, result);
                         results.Add(result);
+                        if (required != null && ((string)call["name"] ?? "").EndsWith(required, StringComparison.Ordinal)) required = null;
+                        var check = FailedCheck((string)call["name"], result["content"]?.Type == JTokenType.String ? (string)result["content"] : null);
+                        if (check != null) failedCheck = check.Length == 0 ? null : check;
+                        if (check != null) readsSincePass = check.Length == 0 ? 0 : (int?)null;
+                        else if (readsSincePass != null && check == null)
+                            readsSincePass = tools.FirstOrDefault(t => t.Name == (string)call["name"])?.Kind is ToolKind k && k != ToolKind.Read && (bool?)result["is_error"] != true
+                                ? (int?)null : readsSincePass + 1;
                         // Progress (an edit, a command that ran): an earlier loop no longer counts towards stopping.
                         if (repeated.Reply == null && (bool?)result["is_error"] != true &&
                             tools.FirstOrDefault(t => t.Name == (string)call["name"])?.Kind is ToolKind kind && kind != ToolKind.Read)
                             loops = 0;
+                    }
+                    // Its check passed and it keeps looking around without changing anything (a weaker model can go on for an hour).
+                    if (readsSincePass >= PassedLooking && !passTold)
+                    {
+                        passTold = true;
+                        results.Add(new JObject { ["type"] = "text", ["text"] = PassedNote });
                     }
                     var resultsId = Guid.NewGuid().ToString();
                     Emit(new JObject
@@ -978,6 +1017,13 @@ namespace DilanCodeVS.Core.Agent
             }
             if (_mode == "plan" && tool.Kind != ToolKind.Read) return Reply("Plan mode: you may only read. Present your plan with ExitPlanMode.", true);
             if (BlockEdits != null && tool.Kind == ToolKind.Edit) return Reply(BlockEdits, true);
+            // The user sees why next to the change: an edit without it is asked again once in the turn.
+            if (!_reasonAsked && !_saidBeforeTools && (name == "Edit" || name == "MultiEdit" || name == "Write") && string.IsNullOrWhiteSpace((string)input["reason"]))
+            {
+                _reasonAsked = true;
+                return Reply("Not applied: say why in reason (one or two sentences for the user: what causes the problem and why this change " +
+                             "fixes it, or what the change is for) and call " + name + " again with the same change.", true);
+            }
 
             var pre = await HookAsync("PreToolUse", name, new JObject { ["tool_name"] = name, ["tool_input"] = input.DeepClone() }, ct).ConfigureAwait(false);
             if (pre.Stop) throw new StopTurnException(pre.StopReason ?? "A hook stopped the agent.");
@@ -1029,8 +1075,47 @@ namespace DilanCodeVS.Core.Agent
         /// <summary>While set, edits are refused with this text (a turn that only investigates); whatever the permission mode.</summary>
         public string BlockEdits { get; set; }
 
+        /// <summary>
+        /// A tool this turn must call before it ends, e.g. reportFindings for a review: if the agent writes its answer without it,
+        /// it is reminded once. Set for each turn.
+        /// </summary>
+        public string RequiredTool { get; set; }
+
         /// <summary>In this turn the user rejected an action and wrote something (a question, what to do instead).</summary>
         private volatile bool _userWrote;
+
+        /// <summary>An edit without a reason was sent back once in this turn.</summary>
+        private bool _reasonAsked;
+
+        /// <summary>
+        /// For a build or a test run: what failed, in one line, or "" when it passed. null for any other tool or a result that is not
+        /// one (it could not run). The last one of the turn is what the agent may claim.
+        /// </summary>
+        /// <summary>Calls that only look at things after a passing check before Dilan reminds it that it passed.</summary>
+        public const int PassedLooking = 8;
+
+        public const string PassedNote = "[Dilan] Your last build or test run passed, and since then you have only been looking at code. " +
+            "If what you were asked is done, stop now and end with your summary (the cause, what you changed, the result). Continue only " +
+            "if something you were asked is still missing, and then do it.";
+
+        public static string FailedCheck(string tool, string result)
+        {
+            if (tool == null || string.IsNullOrEmpty(result)) return null;
+            var tests = tool.EndsWith("runTests", StringComparison.Ordinal);
+            if (!tests && !tool.EndsWith("buildSolution", StringComparison.Ordinal)) return null;
+            JObject json;
+            try { json = JObject.Parse(result); }
+            catch (Newtonsoft.Json.JsonException) { return null; }
+            // runTests returns the build when the build failed.
+            if (json["succeeded"]?.Type == JTokenType.Boolean)
+                return (bool)json["succeeded"] ? (tests ? null : "") : "The last build failed (" + ((json["errors"] as JArray)?.Count ?? 0) + " errors).";
+            if (json["failed"] == null) return null;
+            var failed = (int?)json["failed"] ?? 0;
+            if (failed == 0) return "";
+            var names = (json["failures"] as JArray)?.Select(f => (string)f["test"]).Where(n => n != null).Take(5);
+            return $"The last test run failed: {failed} of {(int?)json["total"] ?? failed} tests fail" + (names != null && names.Any() ? " (" + string.Join(", ", names) + ")." : ".");
+        }
+        private bool _saidBeforeTools;
 
         private bool Allowed(AgentTool tool, JObject input)
         {
@@ -1040,6 +1125,8 @@ namespace DilanCodeVS.Core.Agent
             {
                 case "bypassPermissions": return true;
                 case "auto": return Safety.Risk(tool.Name, input) != "high";
+                // What cannot be undone goes to the permission handler, which refuses it while the user is away.
+                case Unattended.Mode: return Safety.Risk(tool.Name, input) != "high";
                 case "acceptEdits": return tool.Kind == ToolKind.Edit;
                 default: return false;
             }

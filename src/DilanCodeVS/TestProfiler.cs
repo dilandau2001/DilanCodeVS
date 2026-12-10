@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -28,9 +28,17 @@ namespace DilanCodeVS
             var ide = Path.GetDirectoryName(_dte.FullName);
             var collector = Path.GetFullPath(Path.Combine(ide, @"..\..\Team Tools\DiagnosticsHub\Collector"));
             var tool = Path.Combine(collector, "VSDiagnostics.exe");
+            if (!File.Exists(tool))
+                return new JObject
+                {
+                    ["error"] = "Visual Studio's CPU profiler is not installed (Team Tools\\DiagnosticsHub\\Collector\\VSDiagnostics.exe). Install it from " +
+                                "the Visual Studio Installer: Modify > Individual components > \"Profiling tools\" (C++ profiling tools / .NET profiling tools), " +
+                                "then profile again.",
+                };
+            // Visual Studio 2026 ships a configuration that also profiles the child processes (the .NET test host). Before it, the
+            // same agent with that option is written here, and the children are added to the session as they start.
             var config = Path.Combine(collector, @"AgentConfigs\CpuUsageWithChildren.json");
-            if (!File.Exists(tool) || !File.Exists(config))
-                return new JObject { ["error"] = "This Visual Studio has no Performance Profiler collector (Team Tools\\DiagnosticsHub\\Collector\\VSDiagnostics.exe)." };
+            var attachChildren = !File.Exists(config);
 
             progress("Building…");
             var build = (JObject)await BuildAsync(null, false, ct);
@@ -38,9 +46,21 @@ namespace DilanCodeVS
             var target = await TestTargetAsync(null);
             var launch = await TestCommandAsync(names, target, ct);
             if (launch == null) return new JObject { ["error"] = "The executable or assembly of the tests was not found (run them once in Test Explorer)." };
+            // What the profiler launches must exist, or it only says that an executable does not exist without naming it.
+            if (!File.Exists(launch.Value.File))
+                return new JObject { ["error"] = "The program that runs the tests was not found: " + launch.Value.File +
+                                                 (launch.Value.File.EndsWith("vstest.console.exe", StringComparison.OrdinalIgnoreCase)
+                                                     ? ". It comes with Visual Studio's testing tools: install them from the Visual Studio Installer (Modify > Individual components > \"Testing tools core features\")."
+                                                     : ". Build the tests and run them once in Test Explorer.") };
 
             var folder = Path.Combine(Path.GetTempPath(), "Dilan", "profiles");
             Directory.CreateDirectory(folder);
+            if (attachChildren)
+            {
+                config = Path.Combine(folder, "CpuUsageWithChildren.json");
+                File.WriteAllText(config, "{ \"Agents\": [ { \"CLSID\": \"4EA90761-2248-496C-B854-3C0399A591A4\", \"Name\": \"DiagnosticsHub.CpuAgent.dll\", " +
+                                          "\"Config\": { \"attachToChildProcesses\": true } } ] }");
+            }
             var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
             var label = Safe(names.Count == 1 ? names[0] : names.Count + " tests");
             var session = Path.Combine(folder, $"{label}-{stamp}.diagsession");
@@ -52,7 +72,13 @@ namespace DilanCodeVS
             if (start.Exit != 0) return new JObject { ["error"] = "The profiler did not start: " + start.Output.Trim() };
             try
             {
-                await WaitForExitAsync(launch.Value.File, started, TimeSpan.FromMinutes(10), ct);
+                var attached = new HashSet<int>();
+                await WaitForExitAsync(launch.Value.File, started, TimeSpan.FromMinutes(10), ct, !attachChildren ? (Func<int, System.Threading.Tasks.Task>)null : async pid =>
+                {
+                    // The test host and its children, added to the session once each (an agent that attaches them itself ignores it).
+                    var fresh = ProcessTree.Descendants(pid).Where(attached.Add).ToList();
+                    if (fresh.Count > 0) await RunCollectorAsync(tool, $"update {id} /attach:{string.Join(";", fresh)}", CancellationToken.None);
+                });
             }
             finally
             {
@@ -79,7 +105,17 @@ namespace DilanCodeVS
             if (own.Count == 0)
                 foreach (var file in Directory.GetFiles(Path.GetDirectoryName(launch.Value.Source), "*.*").Where(f => f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)))
                     own.Add(Path.GetFileNameWithoutExtension(file));
-            var tree = await System.Threading.Tasks.Task.Run(() => Read(etl, Path.GetFileNameWithoutExtension(launch.Value.File), symbolFolders, own, ct), ct);
+            CallTree tree;
+            try
+            {
+                tree = await System.Threading.Tasks.Task.Run(() => Read(etl, Path.GetFileNameWithoutExtension(launch.Value.File), symbolFolders, own, ct), ct);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is OutOfMemoryException))
+            {
+                // The reader of the samples (TraceEvent, part of Visual Studio) is missing or older here: the profile is still
+                // there, and Visual Studio's own report shows it.
+                return new JObject { ["error"] = "The samples could not be read here (" + ex.Message + "). Open the profile in Visual Studio's profiler.", ["diagsession"] = session };
+            }
             try { Directory.Delete(expanded, true); } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
 
             bool Own(string name) => name.IndexOf('!') > 0 && own.Contains(name.Substring(0, name.IndexOf('!')));
@@ -125,7 +161,8 @@ namespace DilanCodeVS
         }
 
         /// <summary>Waits until the program the collector launched has ended (it starts it itself, so it is found by its path).</summary>
-        private static async System.Threading.Tasks.Task WaitForExitAsync(string file, DateTime started, TimeSpan limit, CancellationToken ct)
+        private static async System.Threading.Tasks.Task WaitForExitAsync(string file, DateTime started, TimeSpan limit, CancellationToken ct,
+            Func<int, System.Threading.Tasks.Task> whileRunning = null)
         {
             var name = Path.GetFileNameWithoutExtension(file);
             var end = DateTime.Now + limit;
@@ -147,6 +184,9 @@ namespace DilanCodeVS
                 while (!launched.HasExited)
                 {
                     if (DateTime.Now > end) { try { launched.Kill(); } catch (InvalidOperationException) { } return; }
+                    if (whileRunning != null)
+                        try { await whileRunning(launched.Id); }
+                        catch (Exception ex) when (!(ex is OperationCanceledException)) { Debug.WriteLine("[Dilan] attach: " + ex.Message); }
                     await System.Threading.Tasks.Task.Delay(200, ct);
                 }
         }

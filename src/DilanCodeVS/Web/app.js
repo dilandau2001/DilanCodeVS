@@ -9,8 +9,8 @@
   const tabs = new Map();       // one conversation per tab
   let current = null, nextTab = 0, defaults = { mode: 'default', model: '' }, allowBypass = false;
   let commands = [], images = [], fileSeq = 0, choices = [], active = 0, sessionList = [];
-  const submitHooks = [], selectHooks = [];
-  let archivedCount = 0;
+  const submitHooks = [], selectHooks = [], turnEndHooks = [];
+  let archivedCount = 0, archivedOpen = 0;
   // Providers configured in Settings and models the Claude Code CLI offers for the Claude provider.
   let providers = [], activeProvider = 'claude', cliModels = [];
 
@@ -333,6 +333,9 @@
       if (tab.followUp && !message.is_error && !history) offerFix(tab);
       const windows = Object.values(message.modelUsage || {}).map(m => m.contextWindow).filter(Boolean);
       if (windows.length) tab.window = Math.max(...windows);
+      // Before the summary takes the turn: what it changed, for those who follow it (the night shift).
+      if (!history) turnEndHooks.forEach(hook => hook(tab, message, tab.turn));
+      if (!history && tab.coverageCheck) { send('coverageCheck', { tab: tab.id, id: tab.coverageCheck }); tab.coverageCheck = null; }
       turnSummary(tab, message);
       if (typeof message.total_cost_usd === 'number') $('status').title = 'Equivalent API cost: $' + message.total_cost_usd.toFixed(4);
       setBusy(tab, false);
@@ -583,9 +586,35 @@
     };
     tabs.set(tab.id, tab);
     logs.appendChild(tab.log);
+    followEnd(tab.log);
     select(tab);
     if (options.open !== false) send('open', { tab: tab.id });
     return tab;
+  }
+  /**
+   * The end of the conversation stays in view when the log changes size (the "Dilan is working" line appears, the input
+   * box grows) while the user was at the end; and what is expanded near the bottom scrolls into view instead of opening
+   * below the edge.
+   */
+  function followEnd(log) {
+    let atEnd = true;
+    log.addEventListener('scroll', () => { if (log.clientHeight) atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80; });
+    new ResizeObserver(() => { if (atEnd && log.clientHeight) log.scrollTop = log.scrollHeight; }).observe(log);
+    // 'toggle' does not bubble: caught on the way down.
+    log.addEventListener('toggle', e => {
+      const node = e.target;
+      if (!(node instanceof HTMLDetailsElement) || !node.open) return;
+      requestAnimationFrame(() => {
+        const box = log.getBoundingClientRect(), r = node.getBoundingClientRect();
+        const below = r.bottom - box.bottom;
+        // As much as fits, never pushing its own title out at the top.
+        if (below > 0) log.scrollTop += Math.min(below + 8, Math.max(0, r.top - box.top - 8));
+      });
+    }, true);
+  }
+  /** A tab with no conversation yet: nothing shown, nothing restored or resumed, not working. */
+  function isFresh(tab) {
+    return !tab.busy && !tab.hasHistory && !tab.log.childElementCount;
   }
   function select(tab) {
     if (current) current.draft = input.value;
@@ -702,8 +731,9 @@
     tab.held = false;
     tab.turn = { files: new Map(), pending: new Map() };
     tab.log.scrollTop = tab.log.scrollHeight;
-    send('send', { tab: tab.id, text, images: attached, includeContext, messageId, voice: !!voice, extra: options.extra, readOnly: !!options.readOnly });
+    send('send', { tab: tab.id, text, images: attached, includeContext, messageId, voice: !!voice, extra: options.extra, readOnly: !!options.readOnly, requireTool: options.requireTool || null });
     setBusy(tab, true);
+    return messageId;
   }
   /** Sends a queued message without waiting for the current turn to end. */
   function steer(tab, item) {
@@ -828,11 +858,12 @@
     ['Export conversation', exportConversation],
     null,
     ['Build now (no model requests)', () => send('build', { tab: current.id })],
-    ['Review changes', () => run('Review the uncommitted changes (git diff) for bugs, risks and code that could be improved. Do not change anything.')],
+    ['Review changes', () => run('Review the uncommitted changes, staged and not (git diff HEAD, and the new files git status lists), for bugs, risks and code that could be improved. Report each problem with reportFindings (file, line, severity, and what is wrong and how to fix it) and summarize at the end. Do not change anything.', { readOnly: true, requireTool: 'reportFindings' })],
+    ['Review branch before PR', () => send('reviewBranch', { tab: current.id })],
     ['Write PR description', () => run('Write the title and description of a pull request for the commits of this branch against the main branch. Do not create it.')],
     ['Resolve merge conflicts', () => run('Find the merge conflicts (git status), resolve them keeping the intent of both sides, and build. Do not commit.')],
     ['Solve a GitHub issue…', () => { input.value = 'Read GitHub issue number  with gh and solve it in a new branch. Do not push without asking me.'; input.focus(); const at = input.value.indexOf('number ') + 7; input.setSelectionRange(at, at); }],
-    ['Fix failing tests', () => run('Run the tests with runTests and fix the failing ones until they all pass.')],
+    ['Fix failing tests', () => send('fixFailingTests', { tab: current.id, round: 1, mode: current.mode })],
   ];
   // Explanation of each menu item, shown as a tooltip.
   const menuHelp = {
@@ -843,10 +874,11 @@
     'Export conversation': 'Saves this conversation as a Markdown file.',
     'Build now (no model requests)': 'Builds the solution with Visual Studio. Makes no model requests and costs nothing.',
     'Review changes': 'Asks the agent to review your uncommitted changes for bugs and risks, without changing anything.',
+    'Review branch before PR': 'Reviews the whole branch against the base branch (commits and changes not committed): findings next to the lines and in the Error List, the changes no test runs (measured with a coverage run), and the commit message and pull request it proposes. It changes nothing; Fix it applies the findings.',
     'Write PR description': 'Asks the agent for the title and description of a pull request for this branch. It does not create it.',
     'Resolve merge conflicts': 'Asks the agent to resolve the merge conflicts keeping the intent of both sides, and build. It does not commit.',
     'Solve a GitHub issue…': 'Prepares a request to solve a GitHub issue with gh in a new branch. Type the issue number and send.',
-    'Fix failing tests': 'Asks the agent to run the tests and fix the failing ones until they pass.',
+    'Fix failing tests': 'Dilan runs the tests first (no model). With a few failing, the agent fixes them here; with more, Dilan groups them by likely cause and each group is fixed in a conversation of its own (a clean context) and checked by running only its tests, in rounds until they pass or a round fixes none.',
     'Voice settings…': 'Interaction, voice model, language and microphone for talking to Dilan.',
     'MCP servers': 'Lists the MCP servers Claude Code can use in this folder.',
     'Plugins': 'Lists the Claude Code plugins installed.',
@@ -903,9 +935,13 @@
         group = s.group || '';
         list.appendChild(el('strong', 'group', group || 'Other'));
       }
-      const row = el('div', 'row'), name = el('span', '', s.title);
+      const open = s.tab && tabs.has(s.tab);
+      const row = el('div', open ? 'row open' : 'row'), name = el('span', '', s.title);
+      if (open) name.appendChild(el('em', 'openMark', '● open'));
       name.appendChild(el('small', '', s.date));
-      row.onclick = () => resume(s);
+      // Open in a tab: a click goes to it (not a second copy of the same conversation).
+      row.onclick = () => open ? goToOpen(s.tab) : resume(s);
+      if (open) row.title = 'Open in a tab: click to go to it. Close the tab to delete it.';
       row.append(name,
         button('✎', e => {
           e.stopPropagation();
@@ -936,6 +972,7 @@
         // Two clicks: the first asks, the second deletes (to the Recycle Bin).
         button('🗑', e => {
           e.stopPropagation();
+          if (open) { sessionsNotice('That conversation is open in a tab: close the tab first, then delete it.'); return; }
           const target = e.currentTarget;
           if (target.classList.contains('confirm')) { send('deleteSession', { id: s.id }); return; }
           target.classList.add('confirm');
@@ -947,9 +984,21 @@
     }
     if (archivedCount) list.appendChild(button(`Show ${archivedCount} archived`, () => send('unarchiveAll')));
   }
+  function goToOpen(id) {
+    $('sessions').hidden = true;
+    select(tabs.get(id));
+  }
+  /** A message about the list, shown in the list (a note in the tab behind it would not be seen). */
+  function sessionsNotice(text) {
+    const box = $('sessionsNote');
+    box.hidden = false;
+    box.appendChild(el('div', '', text));
+  }
+  function clearSessionsNotice() { $('sessionsNote').textContent = ''; $('sessionsNote').hidden = true; }
   function resume(session) {
     $('sessions').hidden = true;
-    const tab = current.log.childElementCount || current.busy ? newTab() : current;
+    const tab = isFresh(current) ? current : newTab();
+    tab.hasHistory = true;
     tab.title = 'New';
     setTitle(tab, session.title);
     send('resume', { tab: tab.id, id: session.id });
@@ -981,7 +1030,8 @@
       e.preventDefault();
       const mode = $('mode');
       mode.selectedIndex = (mode.selectedIndex + 1) % mode.options.length;
-      if (mode.value === 'bypassPermissions') mode.selectedIndex = 0; // never turned on with the shortcut
+      // Never turned on with the shortcut: they do not ask before acting.
+      if (mode.value === 'bypassPermissions' || mode.value === 'unattended') mode.selectedIndex = 0;
       current.mode = mode.value;
       send('setMode', { tab: current.id, mode: mode.value });
     }
@@ -1093,7 +1143,22 @@
   $('file').onchange = e => { [...e.target.files].forEach(addFile); e.target.value = ''; };
   $('meter').onclick = () => { if (!current.busy) ask(current, '/context', [], false); };
   $('sessionSearch').oninput = e => renderSessions(e.target.value);
-  $('sessionsClose').onclick = () => { $('sessions').hidden = true; input.focus(); };
+  $('sessionsClose').onclick = () => { $('sessions').hidden = true; clearSessionsNotice(); input.focus(); };
+  // Two clicks, as deleting one: the first says how many go and how many stay (open in a tab), the second sends them to the Recycle Bin.
+  $('sessionsClear').onclick = e => {
+    const target = e.currentTarget;
+    const reset = () => { target.classList.remove('confirm'); target.textContent = '🗑 Clear all'; };
+    if (target.classList.contains('confirm')) { send('deleteAllSessions'); reset(); return; }
+    clearSessionsNotice();
+    const total = sessionList.length + archivedCount;
+    const open = sessionList.filter(s => s.tab && tabs.has(s.tab)).length + archivedOpen;
+    if (!total) { sessionsNotice('There are no saved conversations.'); return; }
+    if (open >= total) { sessionsNotice(`All ${total} conversation(s) are open in tabs (marked ● open): close their tabs to delete them.`); return; }
+    target.classList.add('confirm');
+    target.textContent = open ? `Delete ${total - open}? (${open} open kept)` : `Delete all ${total}?`;
+    target.title = open ? `${total - open} go to the Recycle Bin; ${open} open in a tab are kept (marked ● open).` : `All ${total} go to the Recycle Bin.`;
+    setTimeout(reset, 5000);
+  };
   $('sessionSearch').onkeydown = e => { if (e.key === 'Escape') $('sessionsClose').onclick(); };
   $('mode').onchange = e => { current.mode = e.target.value; send('setMode', { tab: current.id, mode: current.mode }); };
   $('model').onchange = e => {
@@ -1232,9 +1297,9 @@
     if (m.diagsession) view.button('Open in Visual Studio profiler', () => send('openProfile', { path: m.diagsession }));
     view.show();
   }
-  function run(text) {
+  function run(text, options) {
     if (current.busy) newTab();
-    ask(current, text, [], true);
+    ask(current, text, [], true, false, options);
   }
 
   // ---------- plugin messages ----------
@@ -1273,11 +1338,43 @@
       if (tab !== current) select(tab);
       tab.followUp = m.followUp || null;
       tab.investigated = m.followUp ? m.filter : null;
-      ask(tab, m.text, [], true, false, { extra: m.extra, readOnly: m.readOnly });
+      // Write Unit Tests: Dilan measures the coverage again when this turn ends.
+      tab.coverageCheck = m.coverageCheck || null;
+      ask(tab, m.text, [], true, false, { extra: m.extra, readOnly: m.readOnly, requireTool: m.requireTool });
+    },
+    // The agent learned a convention from the user: save it for the next conversations, or not.
+    conventionOffer: (m, tab) => {
+      tab = tab || current;
+      // One card per turn: the model's wording replaces the sentence Dilan took from the message, while it is not answered.
+      const open = tab.conventionCard;
+      if (open && open.isConnected && open.querySelector('.actions')) {
+        if (m.fromModel) { open.querySelector('.rule').textContent = m.rule; open.rule = m.rule; }
+        return;
+      }
+      const view = addCard(tab, '📌 Remember this for the project?');
+      tab.conventionCard = view.card;
+      view.card.rule = m.rule;
+      view.card.classList.add('convention');
+      view.card.appendChild(el('div', 'rule', m.rule));
+      view.card.appendChild(el('small', '', 'Saved under “## Conventions”: Dilan (and Claude Code) read it at the start of every conversation, so you do not have to say it again.'));
+      const save = where => { view.card.querySelector('.actions')?.remove(); send('saveConvention', { tab: tab.id, rule: view.card.rule, where }); };
+      if (m.hasFolder) {
+        view.button('Save in CLAUDE.md (team)', () => save('project'), true);
+        view.button('Only for me (CLAUDE.local.md)', () => save('local'));
+      }
+      view.button('Not now', () => view.card.remove());
+      view.show();
+    },
+    conventionSaved: (m, tab) => {
+      const line = note(tab || current, m.text + ' ');
+      const open = el('a', '', 'Open it');
+      open.href = '#';
+      open.onclick = e => { e.preventDefault(); send('openFile', { path: m.path, line: 0 }); };
+      line.appendChild(open);
     },
     preparing: m => {
       // A conversation of its own, unless the current one is still empty.
-      if (current.busy || current.log.childElementCount) newTab();
+      if (!isFresh(current)) newTab();
       preparedTab = current;
       preparedNote = note(current, m.text);
     },
@@ -1304,6 +1401,7 @@
       if (m.text === '/resume') { send('listSessions'); return; }
       if (m.newTab || current.busy) newTab();
       if (m.effort != null) { current.effort = m.effort; $('effort').value = m.effort; send('setEffort', { tab: current.id, effort: m.effort }); }
+      if (m.mode) { current.mode = m.mode; $('mode').value = m.mode; send('setMode', { tab: current.id, mode: m.mode }); }
       ask(current, m.text, [], true);
     },
     voiceSettings: m => showVoiceSettings(m),
@@ -1315,6 +1413,7 @@
     voiceState: m => showVoiceState(m.state),
     voiceInput: m => current && sayToClaude(m.text),
     voiceNotice: m => current && note(current, m.text),
+    sessionsNotice: m => $('sessions').hidden ? current && note(current, m.text) : sessionsNotice(m.text),
     voiceStop: () => current?.busy && stop(),
     workspace: () => {
       for (const tab of tabs.values()) tab.log.remove();
@@ -1323,7 +1422,8 @@
       $('sessions').hidden = true;
     },
     restore: m => {
-      for (const saved of m.tabs || []) newTab(Object.assign({ open: false }, saved, { title: saved.title || 'Conversation' }));
+      // A restored tab has a conversation even before its messages are shown: it is not a new one.
+      for (const saved of m.tabs || []) newTab(Object.assign({ open: false }, saved, { title: saved.title || 'Conversation' })).hasHistory = true;
       if (!current) newTab();
     },
     insert: m => {
@@ -1353,6 +1453,7 @@
     sessions: m => {
       sessionList = m.sessions;
       archivedCount = m.archived || 0;
+      archivedOpen = m.archivedOpen || 0;
       $('sessions').hidden = false;
       renderSessions($('sessionSearch').value);
       $('sessionSearch').focus();
@@ -1376,7 +1477,8 @@
   // What extras.js uses, which loads afterwards and before any message arrives.
   window.claudeUi = {
     $, el, button, append, note, send, addCard, handlers, menuItems, markdown, ask, run, current: () => current,
-    onSubmit: hook => submitHooks.push(hook), onSelect: hook => selectHooks.push(hook)
+    onSubmit: hook => submitHooks.push(hook), onSelect: hook => selectHooks.push(hook),
+    onTurnEnd: hook => turnEndHooks.push(hook), newTab, select, setTitle, tabs, fileName
   };
   if (host) host.addEventListener('message', e => receive(e.data));
   else { window.claudeTest = receive; window.claudeSent = []; } // preview outside Visual Studio

@@ -1,6 +1,6 @@
 // Remote control of Dilan in the running Visual Studio (started with DILAN_REMOTE=1). Never prints the token.
 // node dilan.js status
-// node dilan.js ask "prompt" [--new] [--allow] [--timeout=600] [--effort=low|medium|high|xhigh|max]   sends the prompt, waits for the turn, answers permissions with --allow
+// node dilan.js ask "prompt" [--new] [--allow] [--timeout=600] [--effort=low|medium|high|xhigh|max] [--mode=default|acceptEdits|plan|auto|unattended]   sends the prompt, waits for the turn, answers permissions with --allow
 // node dilan.js wait [--allow] [--timeout=600]
 // node dilan.js answer <id> [deny]   |  stop  |  keepAll  |  undoAll
 // node dilan.js quickFix <path> <line> [problem]
@@ -32,7 +32,8 @@ const remote = async (action, extra = {}) => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const short = (o, n = 300) => { const s = typeof o === 'string' ? o : JSON.stringify(o); return s.length > n ? s.slice(0, n) + '…' : s; };
 
-async function waitTurn(allow, timeoutSec) {
+// idlePolls: how many polls in a row (3 s each) with no tab working mean it ended; a queue of tasks rests between them.
+async function waitTurn(allow, timeoutSec, idlePolls = 2) {
   const end = Date.now() + timeoutSec * 1000;
   let sawBusy = false, idle = 0;
   while (Date.now() < end) {
@@ -42,7 +43,7 @@ async function waitTurn(allow, timeoutSec) {
       console.log(`permission ${p.id}: ${p.tool} ${short(p.input, 200)}`);
       if (allow) { await remote('answer', { id: p.id, allow: true }); console.log('  -> allowed'); }
     }
-    if (busy) { sawBusy = true; idle = 0; } else if (++idle >= (sawBusy ? 2 : 10)) return s;
+    if (busy) { sawBusy = true; idle = 0; } else if (++idle >= (sawBusy ? idlePolls : Math.max(10, idlePolls))) return s;
     await sleep(3000);
   }
   console.log('Timed out waiting; the turn is still running.');
@@ -57,8 +58,13 @@ ws.onopen = async () => {
     switch (cmd) {
       case 'status': result = await remote('status'); break;
       case 'ask':
-        await remote('ask', { text: args[1], newTab: !!flags.new, effort: flags.effort });
+        await remote('ask', { text: args[1], newTab: !!flags.new, effort: flags.effort, mode: flags.mode });
         result = await waitTurn(!!flags.allow, +(flags.timeout || 600));
+        break;
+      // night "task 1" "task 2" ...: a night shift with those tasks; waits until all of them end.
+      case 'night':
+        await remote('nightShift', { tasks: args.slice(1) });
+        result = await waitTurn(!!flags.allow, +(flags.timeout || 3600), 40);
         break;
       case 'wait': result = await waitTurn(!!flags.allow, +(flags.timeout || 600)); break;
       // answer <id> [allow|deny] ["what the user writes with the rejection"]
@@ -71,6 +77,21 @@ ws.onopen = async () => {
       case 'testAction':
         await remote('testAction', { kind: args[1], tests: args.slice(2) });
         result = args[1] === 'Profile' ? 'started' : await waitTurn(!!flags.allow, +(flags.timeout || 600));
+        break;
+      // fixFailingTests [--mode=unattended]: Fix failing tests, as from the menu (grouped by cause when there are many); waits.
+      case 'fixFailingTests':
+        await remote('fixFailingTests', { mode: flags.mode, filter: args[1] });
+        result = await waitTurn(!!flags.allow, +(flags.timeout || 3600), 40);
+        break;
+      // reviewBranch: Review branch before PR, as from the menu; waits for the review.
+      case 'reviewBranch':
+        await remote('reviewBranch');
+        result = await waitTurn(!!flags.allow, +(flags.timeout || 1800));
+        break;
+      // writeTests <file> [first last]: Write Unit Tests from the lines no test runs; waits for the turn and Dilan's coverage check.
+      case 'writeTests':
+        await remote('writeTests', { path: args[1], first: args[2] ? +args[2] : undefined, last: args[3] ? +args[3] : undefined });
+        result = await waitTurn(!!flags.allow, +(flags.timeout || 1800));
         break;
       case 'quickFix': result = await remote('quickFix', { path: args[1], line: +args[2], problem: args[3] }); break;
       case 'tool': {

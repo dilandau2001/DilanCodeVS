@@ -369,6 +369,60 @@ namespace DilanCodeVS
             }
         }
 
+        /// <summary>
+        /// Whether Test Explorer is running tests now (the user's runs too), from its StateChanged event, for waitFor and the
+        /// state of the IDE. Null when Test Explorer does not publish it.
+        /// </summary>
+        internal static TestActivity WatchActivity()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var bridge = TryCreate();
+            if (bridge?._operations == null) return null;
+            try
+            {
+                var info = bridge._operations.GetType().GetInterfaces().Where(i => i.FullName == OperationContract)
+                    .Select(i => i.GetEvent("StateChanged")).FirstOrDefault(e => e != null);
+                return info == null ? null : new TestActivity(bridge._operations, info);
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal sealed class TestActivity
+        {
+            // Kept: the event holds the handler, the handler this object.
+            private readonly object _source;
+            private volatile bool _running;
+
+            public bool Running => _running;
+            /// <summary>When the last test run ended (local time).</summary>
+            public DateTime? LastEnded { get; private set; }
+            public DateTime? LastStarted { get; private set; }
+
+            internal TestActivity(object source, EventInfo info)
+            {
+                _source = source;
+                var argsType = info.EventHandlerType.GetGenericArguments().FirstOrDefault() ?? typeof(EventArgs);
+                var method = typeof(TestActivity).GetMethod(nameof(OnChanged), BindingFlags.NonPublic | BindingFlags.Instance).MakeGenericMethod(argsType);
+                info.AddEventHandler(source, Delegate.CreateDelegate(info.EventHandlerType, this, method));
+            }
+
+            private void OnChanged<T>(object sender, T args)
+            {
+                var state = args?.GetType().GetProperty("State")?.GetValue(args)?.ToString() ?? "";
+                if (state.Contains("TestExecutionStarting") || state.Contains("TestExecutionStarted"))
+                {
+                    if (!_running) LastStarted = DateTime.Now;
+                    _running = true;
+                }
+                else if (state.Contains("TestExecutionFinished") || state.Contains("TestExecutionCancelAndFinished")
+                         || (_running && (state.Contains("OperationSetFinished") || state.Contains("Canceled"))))
+                {
+                    if (_running) LastEnded = DateTime.Now;
+                    _running = false;
+                }
+            }
+        }
+
         private static string Cut(string text, int max) =>
             string.IsNullOrEmpty(text) ? null : text.Length > max ? text.Substring(0, max) + "\u2026" : text;
     }

@@ -173,6 +173,26 @@ namespace DilanCodeVS
         }
 
         /// <summary>An action about the selection of the editor, described with its lines and file.</summary>
+        /// <summary>Write Unit Tests from the editor: the selected lines, or the whole file when nothing is selected.</summary>
+        private async Task WriteTestsForSelectionAsync()
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            var selection = Host.ReadSelection();
+            if (selection == null || string.IsNullOrEmpty(selection.FilePath)) return;
+            var scope = new DilanCodeVS.Core.Prompts.UncoveredCode.Scope { File = selection.FilePath };
+            string about;
+            if (selection.IsEmpty) about = "the file " + selection.FilePath;
+            else
+            {
+                var end = selection.EndCharacter == 0 && selection.EndLine > selection.StartLine ? selection.EndLine - 1 : selection.EndLine;
+                scope.FirstLine = selection.StartLine + 1;
+                scope.LastLine = end + 1;
+                about = $"the selected code (lines {scope.FirstLine}-{scope.LastLine} of {selection.FilePath})";
+            }
+            scope.About = about;
+            await WriteTestsAsync(new List<DilanCodeVS.Core.Prompts.UncoveredCode.Scope> { scope }, about);
+        }
+
         private async Task AskAboutSelectionAsync(Act action)
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -205,6 +225,11 @@ namespace DilanCodeVS
             }
             if (paths.Count == 0) return;
 
+            if (action == Act.WriteTests)
+            {
+                await WriteTestsAsync(DilanCodeVS.Core.Prompts.UncoveredCode.ScopesFor(paths), (paths.Count == 1 ? "this file: " : "these files: ") + string.Join(", ", paths));
+                return;
+            }
             if (action != null)
             {
                 await AskAsync(action.Prompt((paths.Count == 1 ? "this file: " : "these files: ") + string.Join(", ", paths)));

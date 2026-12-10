@@ -111,9 +111,9 @@ namespace DilanCodeVS.Tests
             File.WriteAllText(file, "class A { int x = 1; }\n");
             var model = new ScriptedModel();
             model.ToolCall("Read", new JObject { ["file_path"] = file });
-            model.ToolCall("Edit", new JObject { ["file_path"] = file, ["old_string"] = "x = 1", ["new_string"] = "x = 2" });
+            model.ToolCall("Edit", new JObject { ["file_path"] = file, ["old_string"] = "x = 1", ["new_string"] = "x = 2", ["reason"] = "x must be 2." });
             model.Text("Done.");
-            model.ToolCall("Edit", new JObject { ["file_path"] = file, ["old_string"] = "x = 2", ["new_string"] = "x = 3" });
+            model.ToolCall("Edit", new JObject { ["file_path"] = file, ["old_string"] = "x = 2", ["new_string"] = "x = 3", ["reason"] = "x must be 3." });
             model.Text("Not done.");
             var (session, messages) = Start(model);
             var asked = new List<string>();
@@ -150,7 +150,7 @@ namespace DilanCodeVS.Tests
         public async Task Accept_edits_mode_still_asks_before_commands()
         {
             var model = new ScriptedModel();
-            model.ToolCall("Write", new JObject { ["file_path"] = "new.txt", ["content"] = "hello" });
+            model.ToolCall("Write", new JObject { ["file_path"] = "new.txt", ["content"] = "hello", ["reason"] = "The greeting file." });
             model.ToolCall("PowerShell", new JObject { ["command"] = "Get-ChildItem" });
             model.Text("ok");
             var (session, messages) = Start(model, "acceptEdits");
@@ -164,6 +164,81 @@ namespace DilanCodeVS.Tests
             Turn(messages);
             Assert.Equal("hello", File.ReadAllText(Path.Combine(_folder, "new.txt")));
             Assert.Equal(new[] { "PowerShell" }, asked);
+        }
+
+        [Fact]
+        public async Task An_edit_that_does_not_say_why_is_sent_back_once()
+        {
+            var model = new ScriptedModel();
+            model.ToolCall("Write", new JObject { ["file_path"] = "a.txt", ["content"] = "one" });
+            model.ToolCall("Write", new JObject { ["file_path"] = "a.txt", ["content"] = "one", ["reason"] = "The file the test reads." });
+            model.Text("ok");
+            var (session, messages) = Start(model, "acceptEdits");
+            await session.SendUserTextAsync("go");
+            Turn(messages);
+            Assert.Contains(model.Requests, r => r.ToString().Contains("say why in reason"));
+            Assert.Equal("one", File.ReadAllText(Path.Combine(_folder, "a.txt")));
+        }
+
+        [Fact]
+        public async Task A_turn_that_must_leave_its_findings_with_a_tool_is_reminded_once()
+        {
+            File.WriteAllText(Path.Combine(_folder, "c.txt"), "x");
+            var model = new ScriptedModel();
+            model.Text("Findings: line 9 is wrong.");
+            model.ToolCall("Read", new JObject { ["file_path"] = "c.txt" });
+            model.Text("Reported.");
+            model.Text("never asked");
+            var (session, messages) = Start(model, "default");
+            session.RequiredTool = "Read";
+            await session.SendUserTextAsync("review");
+            Turn(messages);
+            Assert.DoesNotContain("You have not called", model.Requests[0].ToString());
+            Assert.Contains("You have not called Read", model.Requests[1].ToString());
+            Assert.Equal(3, model.Requests.Count);
+        }
+
+        [Fact]
+        public async Task Looking_around_long_after_the_tests_pass_is_reminded_once_that_they_pass()
+        {
+            var runTests = new AgentTool("mcp__visualstudio__runTests", "runTests", ToolKind.Execute, AgentTool.SchemaOf(),
+                (i, c, ct) => Task.FromResult(new ToolResult("{\"total\":1,\"passed\":1,\"failed\":0,\"failures\":[]}")));
+            var model = new ScriptedModel();
+            model.ToolCall("mcp__visualstudio__runTests", new JObject());
+            for (var n = 0; n < NativeAgentSession.PassedLooking; n++)
+            {
+                File.WriteAllText(Path.Combine(_folder, "f" + n + ".txt"), "x");
+                model.ToolCall("Read", new JObject { ["file_path"] = "f" + n + ".txt" });
+            }
+            model.Text("Done: it passes.");
+            var (session, messages) = Start(model, "bypassPermissions", extra: new[] { runTests });
+            await session.SendUserTextAsync("fix the test");
+            Turn(messages);
+            var count = NativeAgentSession.PassedLooking;
+            Assert.DoesNotContain("Your last build or test run passed", model.Requests[count].ToString());
+            Assert.Contains("Your last build or test run passed", model.Requests[count + 1]["messages"].Last().ToString());
+            Assert.Equal(count + 2, model.Requests.Count);
+        }
+
+        [Fact]
+        public async Task Unattended_mode_asks_for_nothing_but_what_cannot_be_undone()
+        {
+            var model = new ScriptedModel();
+            model.ToolCall("Write", new JObject { ["file_path"] = "b.txt", ["content"] = "two", ["reason"] = "Needed." });
+            model.ToolCall("PowerShell", new JObject { ["command"] = "Get-ChildItem" });
+            model.ToolCall("PowerShell", new JObject { ["command"] = "git reset --hard HEAD" });
+            model.Text("ok");
+            var (session, messages) = Start(model, "unattended");
+            var asked = new List<string>();
+            session.PermissionHandler = (request, ct) =>
+            {
+                asked.Add((string)request["input"]?["command"]);
+                return Task.FromResult(Unattended.Decide((string)request["tool_name"], (JObject)request["input"]));
+            };
+            await session.SendUserTextAsync("go");
+            Turn(messages);
+            Assert.Equal("two", File.ReadAllText(Path.Combine(_folder, "b.txt")));
+            Assert.Equal(new[] { "git reset --hard HEAD" }, asked);
         }
 
         [Fact]

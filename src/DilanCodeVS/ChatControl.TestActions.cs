@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -25,7 +25,10 @@ namespace DilanCodeVS
             var filter = TestRequests.Filter(tests);
             _testRequests[filter] = tests;
             // The page knows which conversation investigated these tests: it continues there, or asks for a new run.
-            if (action == Core.Prompts.TestAction.Fix) Post("fixTests", new { filter, followUp = TestRequests.FixAfterInvestigation(tests) });
+            // Many failing: grouped by cause, each group in a conversation of its own (one context cannot hold them all).
+            if (action == Core.Prompts.TestAction.Fix && tests.Count(t => t.Failed) > Core.Prompts.FailingTestGroups.OneConversation)
+                _package.Run(() => FixFailingTestsAsync(1, 0, null, filter));
+            else if (action == Core.Prompts.TestAction.Fix) Post("fixTests", new { filter, followUp = TestRequests.FixAfterInvestigation(tests) });
             else _package.Run(() => PrepareAndAskAsync(action, filter));
         }
 
@@ -57,6 +60,115 @@ namespace DilanCodeVS
                 filter,
                 readOnly = investigation,
                 followUp = investigation ? TestRequests.FixAfterInvestigation(tests) : null,
+            });
+        }
+
+        /// <summary>
+        /// Review the branch before the pull request: Dilan gathers the change against the base branch and measures which changed
+        /// lines no test runs (no model), then the agent reviews it without editing and ends with Fix it.
+        /// </summary>
+        // Write Unit Tests: what each request covered before, measured again when its turn ends.
+        private readonly Dictionary<string, (List<UncoveredCode.Scope> Scopes, List<UncoveredCode.Measure> Before)> _coverageChecks =
+            new Dictionary<string, (List<UncoveredCode.Scope>, List<UncoveredCode.Measure>)>();
+
+        /// <summary>
+        /// Write Unit Tests: Dilan runs the tests with coverage first (no model) and gives the agent the lines of that code no test
+        /// runs; when the turn ends it measures again and shows what the new tests cover. Without coverage (C++, the testing
+        /// platform, no tests) it asks as before, saying why.
+        /// </summary>
+        internal void WriteTests(List<UncoveredCode.Scope> scopes, string about)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            _package.Run(async () =>
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                Post("preparing", new { text = "⏳ Running the tests with coverage first, to see which lines no test runs…" });
+                Dictionary<string, Dictionary<int, bool>> coverage = null;
+                string note;
+                bool? passed = null;
+                try
+                {
+                    var tools = AgentTools.Instance ?? throw new InvalidOperationException("The Visual Studio tools are not ready yet.");
+                    using (var limit = new CancellationTokenSource(TimeSpan.FromMinutes(15)))
+                        (coverage, note, passed) = await tools.MeasureCoverageAsync(limit.Token);
+                }
+                catch (Exception ex) when (!(ex is OutOfMemoryException)) { note = "Not measured: " + ex.Message; }
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                if (coverage == null)
+                {
+                    Post("prompt", new { text = DilanAction.WriteTests.Prompt(about), extra = "<coverage>\n" + note + " Write the tests from the code.\n</coverage>" });
+                    return;
+                }
+                var all = scopes.Select(s => (Scope: s, Measure: UncoveredCode.Of(s, coverage, ReadLines(s.File)))).ToList();
+                var worth = UncoveredCode.Worth(all);
+                if (worth.Count == 0)
+                {
+                    Post("info", new { text = "✅ The tests already run every line of " + about + ". Nothing to add (ask in the chat for more cases if you want them)." });
+                    return;
+                }
+                // A file whose project no test reaches has no lines in the report: listed, but only when nothing measured needs tests.
+                if (worth.Any(w => w.Measure.Known)) worth = worth.Where(w => w.Measure.Known).ToList();
+                var measured = worth.Select(w => (w.Scope, w.Measure, Source: ReadLines(w.Scope.File))).ToList();
+                if (all.Count > measured.Count)
+                    note = (note == null ? "" : note + " ") + $"Of the {all.Count} files, these {measured.Count} have the most lines no test runs: start with them.";
+                var id = Guid.NewGuid().ToString("N");
+                _coverageChecks[id] = (measured.Select(m => m.Scope).ToList(), measured.Select(m => m.Measure).ToList());
+                Post("prompt", new { text = UncoveredCode.Prompt(about), extra = UncoveredCode.Evidence(measured, note, passed), coverageCheck = id });
+            });
+        }
+
+        private static string[] ReadLines(string path)
+        {
+            try { return System.IO.File.ReadAllLines(path); }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException || ex is ArgumentException) { return null; }
+        }
+
+        /// <summary>The turn of a Write Unit Tests request ended: the coverage of the same code, before and after.</summary>
+        private async Task CoverageCheckAsync(string tab, string id)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (id == null || !_coverageChecks.TryGetValue(id, out var check)) return;
+            _coverageChecks.Remove(id);
+            PostTo(tab, "info", new { text = "⏳ Measuring the coverage again, to see what the new tests cover…" });
+            string text;
+            try
+            {
+                var tools = AgentTools.Instance ?? throw new InvalidOperationException("The Visual Studio tools are not ready.");
+                using (var limit = new CancellationTokenSource(TimeSpan.FromMinutes(15)))
+                {
+                    var (coverage, note, passed) = await tools.MeasureCoverageAsync(limit.Token);
+                    text = coverage == null ? note
+                        : UncoveredCode.Summary(check.Scopes.Select((s, i) => (s, check.Before[i], UncoveredCode.Of(s, coverage, ReadLines(s.File)))).ToList(), passed);
+                }
+            }
+            catch (Exception ex) when (!(ex is OutOfMemoryException)) { text = "Not measured: " + ex.Message; }
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            PostTo(tab, "info", new { text = "🧪 Checked by Dilan (coverage, not the model): " + text });
+        }
+
+        internal void ReviewBranch()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            _package.Run(async () =>
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                Post("preparing", new { text = "⏳ Gathering the changes of the branch and running the tests with coverage, to see which changes no test runs…" });
+                string extra;
+                try
+                {
+                    var tools = AgentTools.Instance ?? throw new InvalidOperationException("The Visual Studio tools are not ready yet.");
+                    using (var limit = new CancellationTokenSource(TimeSpan.FromMinutes(15)))
+                    {
+                        var (diff, coverage, note, passed) = await tools.BranchReviewEvidenceAsync(limit.Token);
+                        extra = BranchReview.Evidence(diff, BranchReview.UntestedChanges(diff, coverage), note, passed);
+                    }
+                }
+                catch (Exception ex) when (!(ex is OutOfMemoryException))
+                {
+                    extra = "<branch_review>\nDilan could not gather it (" + ex.Message + "): use branchChanges.\n</branch_review>";
+                }
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                Post("prompt", new { text = BranchReview.Prompt, extra, readOnly = true, followUp = BranchReview.FixAfterReview, requireTool = "reportFindings" });
             });
         }
 

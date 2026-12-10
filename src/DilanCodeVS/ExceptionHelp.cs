@@ -124,10 +124,48 @@ namespace DilanCodeVS
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var fix = (bool)item.ActionContext;
-            var prompt = "The debugger is stopped on an exception.\n" + _details +
-                         "Use debugState to inspect the variables and find the root cause. " +
-                         (fix ? "Stop debugging, fix the code and build." : "Explain it and propose a fix without changing anything yet.");
-            _package.Run(() => _package.AskAsync(prompt));
+            // Taken now, while it is still stopped there: the stack, the locals and the code around.
+            var evidence = Evidence() ?? "<exception>\n" + _details + "</exception>";
+            Close();
+            // Ask only investigates (no edits) and ends with Fix it, in the same conversation; Fix changes the code.
+            _package.Run(() => fix
+                ? _package.AskWithAsync(Core.Prompts.IdeRequests.FixException, evidence, false, null)
+                : _package.AskWithAsync(Core.Prompts.IdeRequests.ExplainException, evidence, true, Core.Prompts.IdeRequests.FixAfterExplanation));
+        }
+
+        /// <summary>What the debugger shows where it stopped: the exception, the stack with files and lines, the locals, the code.</summary>
+        private string Evidence()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            try
+            {
+                var debugger = _dte.Debugger;
+                if (debugger.CurrentMode != dbgDebugMode.dbgBreakMode) return null;
+                var exception = debugger.GetExpression("$exception", false, 3000);
+                var type = exception.IsValidValue ? exception.Type : null;
+                var message = exception.IsValidValue ? debugger.GetExpression("$exception.Message", false, 3000).Value : null;
+                var stack = new System.Collections.Generic.List<Core.Prompts.StoppedFrame>();
+                if (debugger.CurrentThread != null)
+                    foreach (EnvDTE.StackFrame frame in debugger.CurrentThread.StackFrames.Cast<EnvDTE.StackFrame>().Take(15))
+                    {
+                        var located = frame as StackFrame2;
+                        stack.Add(new Core.Prompts.StoppedFrame { Function = frame.FunctionName, File = located?.FileName, Line = (int)(located?.LineNumber ?? 0) });
+                    }
+                var locals = new System.Collections.Generic.List<(string, string, string)>();
+                var current = debugger.CurrentStackFrame;
+                if (current != null)
+                    foreach (Expression local in current.Locals.Cast<Expression>().Take(30))
+                        locals.Add((local.Name, local.Type, local.Value));
+                var here = debugger.CurrentStackFrame as StackFrame2;
+                string code = null;
+                if (!string.IsNullOrEmpty(here?.FileName) && System.IO.File.Exists(here.FileName))
+                    code = Core.Prompts.IdeRequests.CodeAround(System.IO.File.ReadAllLines(here.FileName), (int)here.LineNumber);
+                return Core.Prompts.IdeRequests.ExceptionEvidence(type, message, stack, locals, code);
+            }
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException || ex is System.IO.IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException)
+            {
+                return null;
+            }
         }
     }
 }

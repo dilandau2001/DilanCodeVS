@@ -274,8 +274,13 @@ namespace DilanCodeVS
 
         private async System.Threading.Tasks.Task<JToken> RunTestsAsync(string projectName, string filter, int repeat, CancellationToken ct)
         {
-            var stopped = await EndDebuggingAsync(ct);
-            return WithNote(await RunTestsOnlyAsync(projectName, filter, repeat, ct), stopped);
+            System.Threading.Interlocked.Increment(ref _agentTestRuns);
+            try
+            {
+                var stopped = await EndDebuggingAsync(ct);
+                return WithNote(await RunTestsOnlyAsync(projectName, filter, repeat, ct), stopped);
+            }
+            finally { System.Threading.Interlocked.Decrement(ref _agentTestRuns); }
         }
 
         private async System.Threading.Tasks.Task<JToken> RunTestsOnlyAsync(string projectName, string filter, int repeat, CancellationToken ct)
@@ -346,7 +351,7 @@ namespace DilanCodeVS
                     {
                         args.AddRange(new[] { target.Assembly, "/Logger:trx", "/ResultsDirectory:" + results });
                         if (filter != null) args.Add("/TestCaseFilter:" + TestInvestigation.VsTestFilter(filter));
-                        info = Redirected(Path.Combine(ide, @"CommonExtensions\Microsoft\TestWindow\vstest.console.exe"), args, target.Folder);
+                        info = Redirected(VsTestConsole(ide), args, target.Folder);
                     }
 
                     var (code, output) = await ExecuteAsync(info, ct);
@@ -518,6 +523,20 @@ namespace DilanCodeVS
         }
 
         /// <summary>
+        /// Visual Studio's vstest.console: Extensions\TestPlatform in Visual Studio 2022 and later, CommonExtensions\...\TestWindow
+        /// in some installs and earlier versions. The first that exists (the usual one when none does, so the error names it).
+        /// </summary>
+        internal static string VsTestConsole(string ide)
+        {
+            var candidates = new[]
+            {
+                Path.Combine(ide, @"Extensions\TestPlatform\vstest.console.exe"),
+                Path.Combine(ide, @"CommonExtensions\Microsoft\TestWindow\vstest.console.exe"),
+            };
+            return candidates.FirstOrDefault(File.Exists) ?? candidates[0];
+        }
+
+        /// <summary>
         /// The program that runs these tests alone, as Test Explorer would: the Google Test executable with --gtest_filter, or
         /// vstest.console with the assembly and a filter of their names. Null when the executable or assembly is not found.
         /// </summary>
@@ -536,7 +555,7 @@ namespace DilanCodeVS
             if (string.IsNullOrEmpty(source) || !File.Exists(source)) return null;
             if (source.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 return (source, "--gtest_color=no --gtest_filter=" + string.Join(":", names.Select(TestPath.GoogleTestName)), source);
-            return (Path.Combine(ide, @"CommonExtensions\Microsoft\TestWindow\vstest.console.exe"),
+            return (VsTestConsole(ide),
                 ClaudeSession.Quote(source) + " " + ClaudeSession.Quote("/TestCaseFilter:" + string.Join("|", names.Select(n => "FullyQualifiedName=" + n))), source);
         }
 
@@ -851,6 +870,49 @@ namespace DilanCodeVS
                 var report = CoverageReport.Summarize(files.Select(File.ReadAllText), fileFilter);
                 report["testsPassed"] = code == 0;
                 return report;
+            }
+            finally
+            {
+                try { Directory.Delete(results, true); }
+                catch (IOException) { }
+            }
+        }
+
+        /// <summary>
+        /// For the branch review: the changes of the branch and the lines the tests run (a coverage run of every test, no model).
+        /// note says why there is no coverage, when there is none.
+        /// </summary>
+        internal async System.Threading.Tasks.Task<(BranchDiff Diff, Dictionary<string, Dictionary<int, bool>> Coverage, string Note, bool? TestsPassed)> BranchReviewEvidenceAsync(CancellationToken ct)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            var folder = _host.WorkspaceFolder ?? throw new InvalidOperationException("No solution or folder is open.");
+            await System.Threading.Tasks.TaskScheduler.Default;
+            var diff = TestInvestigation.BranchChanges(folder) ?? throw new InvalidOperationException("The solution is not in a git repository.");
+            if (diff.Files.Count == 0 && diff.Untracked.Count == 0) return (diff, null, "The branch changes nothing against " + diff.Base + ".", null);
+            var (coverage, note, passed) = await MeasureCoverageAsync(ct);
+            return (diff, coverage, note, passed);
+        }
+
+        /// <summary>
+        /// All the tests of the solution run once with code coverage (no model): each file with its coverable lines and whether
+        /// a test ran them. Null coverage with a note when it cannot be measured; TestsPassed is false when some test failed.
+        /// </summary>
+        internal async System.Threading.Tasks.Task<(Dictionary<string, Dictionary<int, bool>> Coverage, string Note, bool? TestsPassed)> MeasureCoverageAsync(CancellationToken ct)
+        {
+            TestTarget target;
+            try { target = await TestTargetAsync(null); }
+            catch (InvalidOperationException ex) { return (null, "Not measured: " + ex.Message, null); }
+            if (target.Native || UsesTestingPlatform(target.Folder)) return (null, "Not measured: coverage needs SDK-style .NET test projects (VSTest).", null);
+            await System.Threading.Tasks.TaskScheduler.Default;
+            var results = Path.Combine(Path.GetTempPath(), "claude-vs-coverage", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(results);
+            try
+            {
+                var info = Redirected("dotnet.exe", new[] { "test", target.Path, "--collect", "Code Coverage;Format=cobertura", "--results-directory", results }, target.Folder);
+                var (code, output) = await ExecuteAsync(info, ct);
+                var files = Directory.GetFiles(results, "*.cobertura.xml", SearchOption.AllDirectories);
+                if (files.Length == 0) return (null, "Not measured: the tests produced no coverage report (exit code " + code + ").", code == 0 ? (bool?)null : false);
+                return (CoverageReport.Lines(files.Select(File.ReadAllText)), null, code == 0);
             }
             finally
             {

@@ -100,7 +100,20 @@ namespace DilanCodeVS
                     package?.Run(() => InlineChat.RunAsync(package));
                 });
                 foreach (var action in new[] { Act.Document, Act.WriteTests, Act.Simplify, Act.FindBugs, Act.FindAndFixBugs, Act.BetterNames })
+                {
+                    if (action == Act.WriteTests)
+                    {
+                        // Starting from the lines of it that no test runs (Dilan measures them first).
+                        var scope = new DilanCodeVS.Core.Prompts.UncoveredCode.Scope { File = target.Path, FirstLine = target.StartLine + 1, LastLine = target.EndLine + 1, About = about };
+                        yield return new DilanAction(action.Name, () =>
+                        {
+                            var package = DilanCodePackage.Instance;
+                            package?.Run(() => package.WriteTestsAsync(new List<DilanCodeVS.Core.Prompts.UncoveredCode.Scope> { scope }, about));
+                        });
+                        continue;
+                    }
                     yield return new DilanAction(action.Name, () => Ask(action.Prompt(about)));
+                }
                 yield return new DilanAction("Add to Chat", () =>
                 {
                     var package = DilanCodePackage.Instance;

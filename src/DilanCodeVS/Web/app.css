@@ -14,11 +14,17 @@ header { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-
 #sessionsHead input { flex: 1; min-width: 0; padding: 3px 6px; color: var(--fg); background: var(--input); border: 1px solid var(--border); border-radius: 4px; }
 #sessionsHead button { padding: 1px 8px; }
 #sessionRows { flex: 1; overflow: auto; padding-bottom: 8px; }
+.card.convention .rule { margin: 6px 0; padding: 4px 8px; background: var(--input); border-radius: 4px; font-style: italic; }
+#sessionsNote { margin: 6px 10px 0; padding: 5px 8px; border-left: 3px solid var(--accent, #3794ff); background: var(--input); border-radius: 3px; }
+#sessionRows > div.row.open { background: color-mix(in srgb, var(--accent, #3794ff) 14%, transparent); }
+#sessionRows .openMark { font-style: normal; font-size: 0.85em; margin: 0 6px; color: var(--accent, #3794ff); }
 #sessionRows > div.row { border-radius: 4px; margin: 0 6px; }
 #sessionRows .row button { padding: 0 6px; background: transparent; border-color: transparent; color: var(--muted); visibility: hidden; }
 #sessionRows .row:hover button, #sessionRows .row button.confirm { visibility: visible; }
 #sessionRows .row button:hover { color: var(--fg); border-color: var(--border); }
 #sessionRows .row button.confirm { color: #fff; background: #c42b1c; border-color: #c42b1c; }
+#sessionsClear { white-space: nowrap; }
+#sessionsClear.confirm { color: #fff; background: #c42b1c; border-color: #c42b1c; }
 /* Dark scrollbars: the default light ones looked out of place under the tabs. */
 ::-webkit-scrollbar { width: 10px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -137,3 +143,10 @@ label.hunk { font-weight: 600; margin-top: 8px; }
 .card a.goto { color: var(--link, #4daafc); cursor: pointer; text-decoration: none; font-size: 0.92em; }
 .card a.goto:hover { text-decoration: underline; }
 .card > a.goto { display: inline-block; margin: 2px 0 4px; }
+
+/* Night shift */
+.card.nightshift textarea { width: 100%; box-sizing: border-box; margin: 6px 0; color: var(--fg); background: var(--input); border: 1px solid var(--border); border-radius: 4px; font: inherit; }
+.card .nsRow { margin: 2px 0; }
+.card .nsTask { margin: 8px 0; padding-top: 6px; border-top: 1px solid var(--border); }
+.card .nsTask .msg.answer { margin: 4px 0; max-height: 260px; overflow: auto; }
+.card .nsVerified { margin: 4px 0; color: var(--ok, #3fb950); }
