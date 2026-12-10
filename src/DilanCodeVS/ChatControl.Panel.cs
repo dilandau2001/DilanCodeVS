@@ -27,13 +27,15 @@ namespace DilanCodeVS
             });
             conversation.NeedsAttention += () => _package.Run(async () =>
             {
+                await BringPanelForwardAsync();
                 await NotifyAsync();
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 SpeakAttention(tab);
             });
             conversation.TurnCompleted += edited => _package.Run(async () =>
             {
-                await NotifyAsync();
+                // The user is looking at the chat: the end of the reply is in front of them.
+                await NotifyAsync(soundIfWatching: false);
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 SpeakResult(tab, conversation);
                 if (edited) await AfterEditsAsync(tab);
@@ -130,6 +132,15 @@ namespace DilanCodeVS
                     break;
                 case "setEffort":
                     For(tab).SetEffort((string)message["effort"]);
+                    break;
+                case "prepareTests":
+                    PrepareTests(message);
+                    break;
+                case "openProfile":
+                    OpenProfile((string)message["path"]);
+                    break;
+                case "focus":
+                    _pageFocused = (bool?)message["focused"] == true;
                     break;
                 case "fork":
                 {
@@ -565,10 +576,39 @@ namespace DilanCodeVS
             System.Media.SystemSounds.Asterisk.Play();
         }
 
-        private async Task NotifyAsync()
+        /// <summary>The chat page has the keyboard focus (it says so on focus and blur).</summary>
+        private bool _pageFocused;
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+        /// <summary>The chat has the focus and Visual Studio (main or floating window) is the foreground window.</summary>
+        private bool Watching()
+        {
+            if (!_pageFocused) return false;
+            GetWindowThreadProcessId(GetForegroundWindow(), out var process);
+            return process == (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        }
+
+        /// <summary>
+        /// A question or a permission waits for the user: the panel is shown (in front of the other tabs of its group, or
+        /// out of auto hide) without taking the focus from where the user is typing.
+        /// </summary>
+        private async Task BringPanelForwardAsync()
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            if (_package.Options.PlaySound) PlayNotificationSound();
+            try
+            {
+                if (_package.FindToolWindow(typeof(DilanToolWindow), 0, false)?.Frame is Microsoft.VisualStudio.Shell.Interop.IVsWindowFrame frame)
+                    frame.ShowNoActivate();
+            }
+            catch (Exception) { }
+        }
+
+        private async Task NotifyAsync(bool soundIfWatching = true)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (_package.Options.PlaySound && (soundIfWatching || !Watching())) PlayNotificationSound();
             if (!_package.Options.Notify) return;
             var window = System.Windows.Application.Current?.MainWindow;
             if (window == null) return;

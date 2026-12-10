@@ -62,10 +62,19 @@ namespace DilanCodeVS.Core.Prompts
 
         /// <summary>
         /// Whether the action applies: Explain and Fix to failed tests (with nothing selected, to the failing tests of Test
-        /// Explorer, which are looked up when it runs), Debug and Profile to a selection.
+        /// Explorer, which are looked up when it runs), Profile to a selection, and Debug to a selection without failed
+        /// tests (to walk through a test that passes: for a failure, Explain already debugs when the evidence is not enough).
         /// </summary>
-        public static bool Applies(TestAction action, bool anySelected, bool anySelectedFailed) =>
-            action == TestAction.Explain || action == TestAction.Fix ? anySelectedFailed || !anySelected : anySelected;
+        public static bool Applies(TestAction action, bool anySelected, bool anySelectedFailed)
+        {
+            switch (action)
+            {
+                case TestAction.Explain:
+                case TestAction.Fix: return anySelectedFailed || !anySelected;
+                case TestAction.Debug: return anySelected && !anySelectedFailed;
+                default: return anySelected;
+            }
+        }
 
         /// <summary>The tests the action is about: the failed ones for Explain and Fix, else all of them, failed first.</summary>
         public static List<PickedTest> Subject(TestAction action, IEnumerable<PickedTest> tests)
@@ -149,6 +158,67 @@ namespace DilanCodeVS.Core.Prompts
                            (tests.Count(t => t.Failed) > 3 ? " " + DilanAction.ManyFailingTests : "");
             }
         }
+
+        /// <summary>The runTests filter of the tests (their names, at most <see cref="MaxNamed"/>).</summary>
+        public static string Filter(IReadOnlyList<PickedTest> tests) => string.Join("|", tests.Take(MaxNamed).Select(t => t.Name));
+
+        private static string About(IReadOnlyList<PickedTest> tests)
+        {
+            var named = tests.Take(MaxNamed).ToList();
+            var names = string.Join(", ", named.Select(t => t.Name)) + (tests.Count > MaxNamed ? $" and {tests.Count - MaxNamed} more" : "");
+            return (tests.Count == 1 ? "the test " : $"the {tests.Count} tests ") + names;
+        }
+
+        private const string StartFromEvidence =
+            "Dilan already ran it before asking you: the result is attached (<test_run>): the failure, checks (each failed check in one line: the value the code computed and the one the test expects), failsAt, the stack, ranThrough (the " +
+            "lines of the solution it ran, as a profiler shows them) and changedAndRan / changedInBranch (the changes it went through: the first " +
+            "suspects). Start from that evidence instead of running it again. Read the code at failsAt and at each changed line it ran (Read " +
+            "gives the whole file), follow calls as a developer does with findReferences (Shift+F12) and findImplementations (Ctrl+F12), and use " +
+            "branchChanges for the diff and the commits of a change.";
+
+        private const string NoChanges =
+            " Do not change any file: this is an investigation. End with the cause (the change or line, with the evidence), whether the code or " +
+            "the test is wrong, and the fix you propose (file, line, what to change): the user applies it with Fix it.";
+
+        /// <summary>
+        /// The request when Dilan ran the tests first and attaches the result (<see cref="Evidence"/>): the agent starts from it,
+        /// instead of spending steps on finding and running them. Null for Profile, which does not ask the agent.
+        /// </summary>
+        public static string PromptAfterRun(TestAction action, IReadOnlyList<PickedTest> tests)
+        {
+            if (tests == null || tests.Count == 0) return null;
+            var about = About(tests);
+            var again = $"To run them again, runTests with filter \"{Filter(tests)}\" (only these, never the whole suite).";
+            switch (action)
+            {
+                case TestAction.Explain:
+                    return $"Explain why {about} fails. " + StartFromEvidence +
+                           " Debug it with debugTest (breakpoints, or tracepoints with logMessage) only if the evidence does not show the cause. " +
+                           again + NoChanges;
+                case TestAction.Debug:
+                    return $"Debug {about} to see what happens in it and the values it goes through, as a developer at the debugger would. " + StartFromEvidence +
+                           " Use it to choose where to stop: breakpoints (or tracepoints with logMessage) at failsAt (if it fails) and at the changed lines it ran, " +
+                           "then debugTest, and look at the arguments, locals and results (debugState, evaluateExpression), stepping with debugControl " +
+                           "to follow the value that goes wrong to where it is computed. " + again + NoChanges;
+                case TestAction.Fix:
+                    return $"Fix {about}. " + StartFromEvidence +
+                           " Find the cause, then fix it where it is: when a change broke it, correct or undo the part of that change that broke it, " +
+                           "keeping what the change was meant to do; do not touch code the change did not touch, nor the test, unless the test's " +
+                           "expectation is outdated (then say so and why). Say which was wrong and why. Then run it again until it passes. " + again +
+                           (tests.Count(t => t.Failed) > 3 ? " " + DilanAction.ManyFailingTests : "");
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>The result of the run that Dilan made before asking, attached to the request.</summary>
+        public static string Evidence(string runResult) =>
+            "<test_run>\nThe result of runTests, run by Dilan just before this request:\n" + (runResult ?? "").Trim() + "\n</test_run>";
+
+        /// <summary>"Fix it" after an investigation in the same conversation: apply the fix proposed.</summary>
+        public static string FixAfterInvestigation(IReadOnlyList<PickedTest> tests) =>
+            $"Go ahead: apply the fix you proposed for {About(tests)}. Then run it again with runTests (filter \"{Filter(tests)}\") until it passes; " +
+            "if your fix does not make it pass, investigate further and say what you found.";
 
         private static string Describe(PickedTest test)
         {

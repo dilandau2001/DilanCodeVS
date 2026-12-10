@@ -17,7 +17,7 @@ namespace DilanCodeVS
     {
         private const string AgentPrompt =
             "You are running as an agent inside Visual Studio 2026, connected through the 'visualstudio' MCP server. " +
-            "Use its getSolutionInfo tool to learn the solution layout, findSymbols/findReferences to navigate C#/VB code, " +
+            "Use its getSolutionInfo tool to learn the solution layout, findSymbols, findReferences (Shift+F12), findImplementations (Ctrl+F12) and callHierarchy to navigate code as a developer does (C#/VB and C/C++; better than Grep), " +
             "and buildSolution to compile. After changing code, build and fix the errors until the build succeeds before reporting completion. " +
             "Run tests with runTests and debug one with debugTest. findImplementations, callHierarchy, typeHierarchy and getProjectGraph explore the code. " +
             "To investigate runtime failures use debugStart, debugAttach, debugState, debugThreads, breakOnException, setBreakpoint and debugControl; " +
@@ -122,6 +122,16 @@ namespace DilanCodeVS
         private bool _edited;
         private string _sessionEffort;
 
+        /// <summary>
+        /// This turn only investigates (Explain, Debug): edits are refused with a note to propose them instead; the user
+        /// applies the proposal with "Fix it". Set for each message sent.
+        /// </summary>
+        public bool ReadOnlyTurn { get; set; }
+
+        private const string InvestigationOnly =
+            "This is an investigation (Explain / Debug): do not change files. Put the change you would make in your answer (file, line, " +
+            "what to change and why); the user applies it with Fix it.";
+
         /// <summary>The effort can only be set at start: the process restarts on the next message.</summary>
         public void SetEffort(string effort)
         {
@@ -188,6 +198,7 @@ namespace DilanCodeVS
             // A message sent during a turn (to steer it) does not start another one.
             if (!Busy) _edited = false;
             Busy = true;
+            if (session is NativeAgentSession native) native.BlockEdits = ReadOnlyTurn ? InvestigationOnly : null;
             await session.SendUserMessageAsync(content, messageId);
         }
 
@@ -402,15 +413,25 @@ namespace DilanCodeVS
             return name == "buildSolution" && (Mode == "acceptEdits" || Mode == "auto");
         }
 
+        private static JObject MergeFile(JObject input, string file)
+        {
+            var copy = (JObject)input.DeepClone();
+            copy["file_path"] = file;
+            return copy;
+        }
+
         private async System.Threading.Tasks.Task<PermissionDecision> AskPermissionAsync(JObject request, CancellationToken cancellationToken)
         {
             var tool = (string)request["tool_name"];
             var input = (JObject)request["input"];
+            if (ReadOnlyTurn && EditReasons.EditTools.Contains(tool)) return new PermissionDecision { DenyMessage = InvestigationOnly };
             if (IsAutoAllowed(tool)) return new PermissionDecision { Allow = true };
 
             var id = Guid.NewGuid().ToString("N");
             var pending = new PendingPermission();
-            var preview = EditPreview.TryCreate(tool, input);
+            // The file the edit changes: as the built-in agent finds it (a relative path), else as given.
+            var preview = EditPreview.TryCreate(tool, (string)request["file"] is string file && input != null
+                ? MergeFile(input, file) : input);
             // Fallback in case the CLI did not send the notice before the edit.
             if (preview != null) await ChangeReview.Instance.CaptureAsync(preview.FilePath);
             var hunks = preview == null ? null : LineDiff.Compute(preview.Original, preview.Proposed);
@@ -427,6 +448,11 @@ namespace DilanCodeVS
                     input,
                     canAlways = request["permission_suggestions"] is JArray s && s.Count > 0,
                     risk = Safety.Risk(tool, input),
+                    // Where the change goes, for the card's "Show in the code".
+                    file = preview?.FilePath ?? (string)request["file"],
+                    line = hunks != null && hunks.Count > 0 ? hunks[0].OldStart + 1 : 0,
+                    // Why it wants this change: the edit's reason, or what it said just before it.
+                    why = EditReasons.EditTools.Contains(tool) ? EditReasons.Clean((string)input?["reason"]) ?? ChangeReview.Instance.Reasons.LastSaid : null,
                     hunks = hunks != null && hunks.Count > 1 && preview.Original.Length > 0
                         ? hunks.Select(h => new { line = h.OldStart + 1, removed = h.Removed.Select(l => l.TrimEnd()), added = h.Added.Select(l => l.TrimEnd()) })
                         : null,
@@ -463,11 +489,7 @@ namespace DilanCodeVS
 #pragma warning restore VSTHRD003
                     if ((bool?)answer["allow"] != true)
                     {
-                        var reason = (string)answer["reason"];
-                        return new PermissionDecision
-                        {
-                            DenyMessage = string.IsNullOrWhiteSpace(reason) ? "The user rejected this action." : "The user rejected this action: " + reason,
-                        };
+                        return PermissionDecision.Reject((string)answer["reason"]);
                     }
                     var decision = new PermissionDecision { Allow = true };
                     // Only some blocks: the tool input is rewritten with the partial result.

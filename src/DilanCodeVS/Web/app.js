@@ -273,6 +273,8 @@
       else if (event.type === 'content_block_start' && (event.content_block.type === 'text' || event.content_block.type === 'thinking')) {
         tab.streamed.add(tab.streamingId);
         const thinking = event.content_block.type === 'thinking';
+        // A streamed answer is an answer: the result at the end must not draw the same text again.
+        if (!thinking && tab.turn) tab.turn.answered = true;
         const node = el(thinking ? 'details' : 'div', thinking ? 'msg thinking' : 'msg answer');
         let target = node;
         if (thinking) { node.appendChild(el('summary', '', 'Thinking…')); target = node.appendChild(el('div')); }
@@ -327,6 +329,8 @@
       else if (message.result && (tab.turn ? !tab.turn.answered : !log.lastElementChild?.textContent)) assistantText(tab, message.result);
       // Why Dilan stopped the model (repeating itself, too many steps): always visible.
       if (message.dilan_note) note(tab, message.dilan_note);
+      // An investigation (Explain, Debug) that ended with a proposal: one click applies it in this conversation.
+      if (tab.followUp && !message.is_error && !history) offerFix(tab);
       const windows = Object.values(message.modelUsage || {}).map(m => m.contextWindow).filter(Boolean);
       if (windows.length) tab.window = Math.max(...windows);
       turnSummary(tab, message);
@@ -398,6 +402,17 @@
       if (!plan && request.risk && request.risk !== 'low')
         title.prepend(el('span', 'risk ' + request.risk, request.risk === 'high' ? 'High risk' : 'Medium risk'));
       card.appendChild(title);
+      if (request.why) card.appendChild(el('div', 'why', '💡 ' + request.why));
+      else if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(request.tool))
+        card.appendChild(el('small', '', 'No reason given. To ask why, write your question below and press Reject.'));
+      // Where the change goes, in the editor: the file at the first changed line.
+      const file = request.file || request.input?.file_path;
+      if (file && /^(Edit|MultiEdit|Write)$/.test(request.tool)) {
+        const go = el('a', 'goto', '↗ Show in the code' + (request.line ? ' (line ' + request.line + ')' : ''));
+        go.href = '#';
+        go.onclick = e => { e.preventDefault(); send('openFile', { path: file, line: request.line || 0 }); };
+        card.appendChild(go);
+      }
       let boxes = null;
       if (request.hunks) {
         card.appendChild(el('small', '', 'Uncheck the blocks you do not want to apply.'));
@@ -405,14 +420,17 @@
           const label = el('label', 'hunk'), box = el('input');
           box.type = 'checkbox';
           box.checked = true;
-          label.append(box, ' Line ' + hunk.line);
+          const at = el('a', 'goto', 'Line ' + hunk.line);
+          at.href = '#';
+          at.onclick = e => { e.preventDefault(); send('openFile', { path: request.file || request.input?.file_path, line: hunk.line }); };
+          label.append(box, ' ', at);
           card.append(label, diffBlock(hunk.removed, hunk.added));
           return box;
         });
       } else card.appendChild(toolBody(request.tool, request.input));
       const reason = el('input');
       reason.type = 'text';
-      reason.placeholder = plan ? 'Comments on the plan (optional)' : 'If you reject, say what to do instead (optional)';
+      reason.placeholder = plan ? 'Comments on the plan (optional)' : 'If you reject: what to do instead, or a question ("why?") (optional)';
       card.appendChild(reason);
       const chosen = () => boxes ? boxes.map((b, i) => b.checked ? i : -1).filter(i => i >= 0) : undefined;
       view.button(plan ? 'Run plan' : 'Allow', () => {
@@ -425,6 +443,8 @@
       if (plan) view.button('Open in editor', () => send('openText', { tab: tab.id, name: 'plan.md', text: request.input.plan || '' }));
     }
     tab.cards.set(request.id, view.show());
+    // The question is in another conversation: it is brought forward, unless the user is writing in this one.
+    if (tab !== current && !input.value.trim() && !current.cards.size) select(tab);
     renderTabs();
     if (tab === current) card.scrollIntoView({ block: 'nearest' });
   }
@@ -663,7 +683,17 @@
     if (next) ask(tab, next.text, next.images, next.includeContext, next.voice);
     if (tab === current) showQueue();
   }
-  function ask(tab, text, attached, includeContext, voice) {
+  /** "Fix it" after an Explain or Debug: the same conversation goes on and applies the fix it proposed. */
+  function offerFix(tab) {
+    tab.log.querySelector('.fixOffer')?.remove();
+    const followUp = tab.followUp;
+    const view = addCard(tab, 'Apply the fix proposed?');
+    view.card.classList.add('fixOffer');
+    view.button('Fix it', () => { view.card.remove(); tab.followUp = null; tab.investigated = null; select(tab); ask(tab, followUp, [], true); }, true);
+    view.button('Not now', () => view.card.remove());
+    view.show();
+  }
+  function ask(tab, text, attached, includeContext, voice, options = {}) {
     const messageId = crypto.randomUUID();
     setTitle(tab, text || 'Image');
     userMessage(tab, text + (attached.length ? `\n[${attached.length} image(s)]` : ''), messageId);
@@ -672,7 +702,7 @@
     tab.held = false;
     tab.turn = { files: new Map(), pending: new Map() };
     tab.log.scrollTop = tab.log.scrollHeight;
-    send('send', { tab: tab.id, text, images: attached, includeContext, messageId, voice: !!voice });
+    send('send', { tab: tab.id, text, images: attached, includeContext, messageId, voice: !!voice, extra: options.extra, readOnly: !!options.readOnly });
     setBusy(tab, true);
   }
   /** Sends a queued message without waiting for the current turn to end. */
@@ -1103,6 +1133,105 @@
   $('effort').onchange = e => { current.effort = e.target.value; send('setEffort', { tab: current.id, effort: current.effort }); };
 
   /** Request started from a button or a menu; if the tab is busy it uses another one. */
+  let preparedTab = null, preparedNote = null;
+
+  // ---------- Profile with Dilan: the call tree of a CPU profile, as a profiler shows it ----------
+  function showProfile(tab, m) {
+    if (m.error) {
+      append(tab, el('div', 'msg error', m.error));
+      if (m.diagsession) { const view = addCard(tab); view.button('Open in Visual Studio profiler', () => send('openProfile', { path: m.diagsession })); view.show(); }
+      return;
+    }
+    const view = addCard(tab, `⏱ CPU profile of ${m.label}: ${m.cpuMs} ms (${m.samples} samples)`);
+    view.card.classList.add('profile');
+    view.card.appendChild(el('small', '', 'CPU time: time spent waiting (I/O, sleeps, locks) is not counted. Click a function to open its code.'));
+    const bar = el('div', 'profileBar'), body = el('div', 'profileBody');
+    let sortBy = 'total', mode = 'tree';
+    const total = m.tree.total || 1;
+    const percent = ms => (100 * ms / total).toFixed(1) + '%';
+    const open = node => { if (node.file) send('openFile', { path: node.file, line: node.line || 0 }); };
+    const nameCell = node => {
+      const name = el('span', 'fn' + (node.file ? ' link' : ''), node.name);
+      if (node.file) { name.title = node.file + ':' + node.line; name.onclick = e => { e.stopPropagation(); open(node); }; }
+      return name;
+    };
+    const sorted = children => [...(children || [])].sort((a, b) => b[sortBy] - a[sortBy]);
+    function row(node, depth) {
+      const wrap = el('div', 'pnode'), line = el('div', 'prow');
+      const has = (node.children || []).length > 0;
+      const toggle = el('span', 'ptoggle', has ? '▸' : ' ');
+      const meter = el('span', 'pmeter');
+      meter.style.width = Math.max(1, Math.round(60 * node.total / total)) + 'px';
+      line.style.paddingLeft = (depth * 14) + 'px';
+      line.append(toggle, nameCell(node), el('span', 'pnum', node.total + ' ms'), el('span', 'pnum self', node.self + ' ms'), el('span', 'pnum', percent(node.total)), meter);
+      wrap.appendChild(line);
+      let kids = null;
+      wrap.expand = (on = !kids || kids.hidden) => {
+        if (!has) return null;
+        if (!kids) { kids = el('div', 'pkids'); for (const child of sorted(node.children)) kids.appendChild(row(child, depth + 1)); wrap.appendChild(kids); }
+        kids.hidden = !on;
+        toggle.textContent = on ? '▾' : '▸';
+        return kids;
+      };
+      line.onclick = () => wrap.expand();
+      wrap.node = node;
+      return wrap;
+    }
+    function hotPath() {
+      renderTree();
+      let wrap = body.querySelector('.pnode');
+      body.querySelectorAll('.hot').forEach(r => r.classList.remove('hot'));
+      while (wrap && wrap.node) {
+        wrap.firstChild.classList.add('hot');
+        const kids = wrap.expand(true);
+        if (!kids) break;
+        const next = [...kids.children].sort((a, b) => b.node.total - a.node.total)[0];
+        if (!next || next.node.total * 5 < wrap.node.total) break;
+        wrap = next;
+      }
+    }
+    function renderTree() {
+      body.textContent = '';
+      body.appendChild(header(['Function', 'Total', 'Self', '%']));
+      const root = row(m.tree, 0);
+      body.appendChild(root);
+      root.expand(true);
+    }
+    function header(names) {
+      const h = el('div', 'prow phead');
+      h.append(el('span', 'ptoggle', ''));
+      names.forEach((n, i) => {
+        const cell = el('span', i === 0 ? 'fn' : 'pnum', n + (n.toLowerCase() === sortBy ? ' ▼' : ''));
+        if (n === 'Total' || n === 'Self') { cell.classList.add('link'); cell.onclick = () => { sortBy = n.toLowerCase(); mode === 'tree' ? renderTree() : renderFunctions(); }; }
+        h.appendChild(cell);
+      });
+      return h;
+    }
+    function renderFunctions() {
+      body.textContent = '';
+      body.appendChild(header(['Function', 'Total', 'Self', '%']));
+      for (const f of sorted(m.functions)) {
+        const line = el('div', 'prow');
+        line.append(el('span', 'ptoggle', ''), nameCell(f), el('span', 'pnum', f.total + ' ms'), el('span', 'pnum self', f.self + ' ms'), el('span', 'pnum', percent(f.total)));
+        line.onclick = () => open(f);
+        body.appendChild(line);
+      }
+    }
+    const tabButton = (text, action) => { const b = button(text, action); bar.appendChild(b); return b; };
+    tabButton('Call tree', () => { mode = 'tree'; renderTree(); });
+    tabButton('Hot path', () => { mode = 'tree'; hotPath(); });
+    tabButton('Functions', () => { mode = 'functions'; renderFunctions(); });
+    view.card.append(bar, body);
+    hotPath();
+    view.button('Explain with Dilan', () => {
+      let target = tab;
+      if (target.busy) { newTab(); target = current; }
+      select(target);
+      ask(target, m.explain, [], true, false, { extra: '<profile>\n' + m.summary + '\n</profile>', readOnly: true });
+    }, true);
+    if (m.diagsession) view.button('Open in Visual Studio profiler', () => send('openProfile', { path: m.diagsession }));
+    view.show();
+  }
   function run(text) {
     if (current.busy) newTab();
     ask(current, text, [], true);
@@ -1134,7 +1263,42 @@
       if (m.seq !== fileSeq) return;
       showSuggestions(m.items.map(i => ({ label: i.label, detail: i.detail, insert: i.insert, pattern: /(^|\s)#[\w.]*$/ })));
     },
-    prompt: m => run(m.text),
+    // A request of a Visual Studio menu. Test actions come with the run Dilan made first (extra) and say whether it is an
+    // investigation (readOnly: no edits, then "Fix it") in the tab that showed "preparing".
+    prompt: m => {
+      let tab = preparedTab && tabs.has(preparedTab.id) ? preparedTab : current;
+      preparedTab = null;
+      preparedNote = null;
+      if (tab.busy) { newTab(); tab = current; }
+      if (tab !== current) select(tab);
+      tab.followUp = m.followUp || null;
+      tab.investigated = m.followUp ? m.filter : null;
+      ask(tab, m.text, [], true, false, { extra: m.extra, readOnly: m.readOnly });
+    },
+    preparing: m => {
+      // A conversation of its own, unless the current one is still empty.
+      if (current.busy || current.log.childElementCount) newTab();
+      preparedTab = current;
+      preparedNote = note(current, m.text);
+    },
+    profileProgress: m => { if (preparedNote) preparedNote.textContent = preparedNote.textContent.replace(/(…|: .*)$/, ': ' + m.text); },
+    profile: m => {
+      const tab = preparedTab && tabs.has(preparedTab.id) ? preparedTab : current;
+      preparedTab = null;
+      preparedNote?.remove();
+      preparedNote = null;
+      showProfile(tab, m);
+    },
+    // Fix with Dilan: in the conversation that investigated these tests, if there is one; else a new request.
+    fixTests: m => {
+      const tab = [...tabs.values()].find(t => t.investigated === m.filter && !t.busy);
+      if (!tab) { send('prepareTests', { action: 'Fix', filter: m.filter }); return; }
+      tab.log.querySelector('.fixOffer')?.remove();
+      tab.followUp = null;
+      tab.investigated = null;
+      select(tab);
+      ask(tab, m.followUp, [], true);
+    },
     remote: m => {
       // The commands of the panel itself, as when typed.
       if (m.text === '/resume') { send('listSessions'); return; }
@@ -1217,4 +1381,8 @@
   if (host) host.addEventListener('message', e => receive(e.data));
   else { window.claudeTest = receive; window.claudeSent = []; } // preview outside Visual Studio
   send('ready');
+  // The host plays no "done" sound while the user is looking at the chat.
+  window.addEventListener('focus', () => send('focus', { focused: true }));
+  window.addEventListener('blur', () => send('focus', { focused: false }));
+  send('focus', { focused: document.hasFocus() });
 })();

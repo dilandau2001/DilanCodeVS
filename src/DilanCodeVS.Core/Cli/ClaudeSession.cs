@@ -54,6 +54,22 @@ namespace DilanCodeVS.Core.Cli
         public JObject UpdatedInput { get; set; }
         public JArray UpdatedPermissions { get; set; }
         public string DenyMessage { get; set; }
+        /// <summary>What the user wrote when rejecting (a question, or what to do instead): the agent answers it before going on.</summary>
+        public string UserMessage { get; set; }
+
+        /// <summary>A rejection; with the user's words, the agent is told to answer them (explain, or do what they say) first.</summary>
+        public static PermissionDecision Reject(string userMessage)
+        {
+            if (string.IsNullOrWhiteSpace(userMessage)) return new PermissionDecision { DenyMessage = "The user rejected this action." };
+            return new PermissionDecision
+            {
+                UserMessage = userMessage.Trim(),
+                DenyMessage = "The user rejected this action and wrote to you: \"" + userMessage.Trim() + "\". Treat it as their message: " +
+                              "if it asks something (why this change, what it fixes, an explanation), answer it now in text, with the " +
+                              "evidence you have, and stop there so they can decide; do not call the same tool again until they reply. " +
+                              "If it says what to do instead, do that.",
+            };
+        }
     }
 
     /// <summary>

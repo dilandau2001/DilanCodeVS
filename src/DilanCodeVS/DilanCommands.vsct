@@ -239,6 +239,7 @@
       <Button guid="guidCommands" id="TestDebug" priority="0x0100" type="Button">
         <Parent guid="guidCommands" id="MoreSubGroup" />
         <Icon guid="guidImages" id="dilanIcon" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings><ButtonText>Debug with Dilan</ButtonText><CanonicalName>.Dilan.TestDebug</CanonicalName></Strings>
       </Button>
       <Button guid="guidCommands" id="TestProfile" priority="0x0100" type="Button">

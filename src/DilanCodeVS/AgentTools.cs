@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using DilanCodeVS.Core.Ide;
+using NativeNavigation = DilanCodeVS.Core.Agent.NativeNavigation;
 using EnvDTE;
 using EnvDTE80;
 using EnvDTE90a;
@@ -72,7 +73,8 @@ namespace DilanCodeVS
                 "projectName:string", "force:boolean"),
             new IdeTool("findSymbols", "Search declarations (types and members) in the C#/VB solution by name pattern, using Roslyn.", true,
                 (a, ct) => FindSymbolsAsync((string)a["query"], ct), "query:string!"),
-            new IdeTool("findReferences", "Find every reference to a C#/VB symbol in the solution, using Roslyn.", true,
+            new IdeTool("findReferences", "Find All References (Shift+F12): every use of a symbol in the solution, with the line and the function each " +
+                "use is in. C#/VB with Roslyn; C/C++ in the solution's sources. symbolName can be \"Type::name\". Use it instead of Grep to follow a function.", true,
                 (a, ct) => FindReferencesAsync((string)a["symbolName"], (string)a["containingType"], ct),
                 "symbolName:string!", "containingType:string"),
             new IdeTool("debugStart", "Build and start debugging the startup project. Waits until it stops at a breakpoint or exception, exits, or the wait time elapses.",
@@ -393,7 +395,19 @@ namespace DilanCodeVS
                 var locations = references.SelectMany(r => r.Locations).Take(100).Select(l => Describe(l.Location));
                 result.Add(new JObject { ["symbol"] = symbol.ToDisplayString(), ["references"] = new JArray(locations) });
             }
-            return result;
+            if (result.Count > 0) return result;
+            // C and C++: Roslyn does not see them.
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            var files = GetSolutionIndex()?.Files;
+            await System.Threading.Tasks.TaskScheduler.Default;
+            var native = NativeNavigation.References(files, name, containingType, 150, ct);
+            return native.Count == 0 ? (JToken)result : new JObject
+            {
+                ["symbol"] = name,
+                ["note"] = "C/C++: found in the solution's sources (comments and strings left out), as Find All References (Shift+F12) lists them; " +
+                           "\"in\" is the function each use is in.",
+                ["references"] = Hits(native),
+            };
         }
 
         // ---------- depurador ----------

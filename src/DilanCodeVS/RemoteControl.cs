@@ -44,7 +44,7 @@ namespace DilanCodeVS
                 {
                     var window = await package.ShowPanelAsync();
                     await package.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
-                    var answered = window.Chat.RemoteAnswer((string)request["id"], (bool?)request["allow"] ?? true);
+                    var answered = window.Chat.RemoteAnswer((string)request["id"], (bool?)request["allow"] ?? true, (string)request["reason"]);
                     return new JObject { ["answered"] = answered };
                 }
 
@@ -111,6 +111,20 @@ namespace DilanCodeVS
                     return new JObject { ["suggestionVisible"] = view != null && InlineSuggestion.For(view).IsVisible, ["line"] = LineText(package) };
                 }
 
+                case "testAction":
+                {
+                    // Explain, Debug, Profile or Fix with Dilan of tests named here, as from Test Explorer with them selected.
+                    if (!Enum.TryParse((string)request["kind"], out Core.Prompts.TestAction testAction))
+                        throw new ArgumentException("kind is Explain, Debug, Profile or Fix.");
+                    var tests = (request["tests"] as JArray ?? new JArray()).Select(t => new Core.Prompts.PickedTest { Name = (string)t, Failed = true }).ToList();
+                    if (tests.Count == 0) throw new ArgumentException("tests (names) is required.");
+                    var window = await package.ShowPanelAsync();
+                    await package.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+                    if (testAction == Core.Prompts.TestAction.Profile) window.Chat.ProfileTests(tests);
+                    else window.Chat.TestAction(testAction, tests);
+                    return new JObject { ["started"] = true };
+                }
+
                 case "use":
                 {
                     // Switch to a configured provider and model, only when that model is free.
@@ -125,7 +139,7 @@ namespace DilanCodeVS
                 }
 
                 default:
-                    throw new ArgumentException("Unknown action " + action + ". Actions: status, ask, answer, stop, keepAll, undoAll, quickFix, use, suggest, editorCommand.");
+                    throw new ArgumentException("Unknown action " + action + ". Actions: status, ask, answer, stop, keepAll, undoAll, quickFix, use, suggest, editorCommand, testAction.");
             }
         }
 

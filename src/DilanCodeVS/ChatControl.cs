@@ -67,6 +67,17 @@ namespace DilanCodeVS
         /// </summary>
         private void KeepEditingKeys()
         {
+            // The control raises the key as PreviewKeyDown/Up on itself and gives the browser the key only if nothing
+            // marked it handled. The control is the last element of that route, so a handler here (also for keys already
+            // handled) runs after Visual Studio's, whatever the order of the controller's own handlers.
+            KeyEventHandler keep = (s, e) =>
+            {
+                if (IsEditingKey((uint)KeyInterop.VirtualKeyFromKey(e.Key == Key.System ? e.SystemKey : e.Key), Keyboard.Modifiers))
+                    e.Handled = false;
+            };
+            _web.AddHandler(UIElement.PreviewKeyDownEvent, keep, true);
+            _web.AddHandler(UIElement.PreviewKeyUpEvent, keep, true);
+
             // The control does not publish its CoreWebView2Controller; without it, everything works as before.
             var bridge = typeof(WebView2).GetField("m_webview2Base", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(_web);
             if (!(bridge?.GetType().GetProperty("CoreWebView2Controller", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
@@ -363,6 +374,9 @@ namespace DilanCodeVS
                     var context = await IdeContextAsync();
                     if (context != null) content.Add(new JObject { ["type"] = "text", ["text"] = context });
                 }
+                // What Dilan gathered for a menu request (the run of a test before Explain, Debug or Fix).
+                if (message["extra"] is JValue extra && extra.Type == JTokenType.String && ((string)extra).Length > 0)
+                    content.Add(new JObject { ["type"] = "text", ["text"] = (string)extra });
                 if (!text.StartsWith("/", StringComparison.Ordinal))
                     foreach (var block in await ExpandReferencesAsync(text))
                         content.Add(new JObject { ["type"] = "text", ["text"] = block });
@@ -371,6 +385,8 @@ namespace DilanCodeVS
                 _package.Host.SaveAll();
                 var conversation = For(tab);
                 if (conversation.SessionId == null && _package.Options.PullBeforeFirstPrompt) await PullAsync(tab);
+                // Explain and Debug investigate: the agent proposes the change, the user applies it with "Fix it".
+                conversation.ReadOnlyTurn = (bool?)message["readOnly"] == true;
                 await conversation.SendAsync(content, (string)message["messageId"]);
             }
             catch (Exception ex)
@@ -388,12 +404,12 @@ namespace DilanCodeVS
         /// <summary>Sends a prompt as if the user typed it, in the active tab or in a new one.</summary>
         internal void RemoteAsk(string text, bool newTab, string effort = null) => Post("remote", new { text, newTab, effort });
 
-        internal bool RemoteAnswer(string id, bool allow)
+        internal bool RemoteAnswer(string id, bool allow, string reason = null)
         {
             foreach (var conversation in _conversations.Values)
                 if (conversation.HasPermission(id))
                 {
-                    conversation.Respond(id, new JObject { ["id"] = id, ["allow"] = allow, ["reason"] = allow ? null : "Rejected remotely." });
+                    conversation.Respond(id, new JObject { ["id"] = id, ["allow"] = allow, ["reason"] = allow ? null : reason ?? "Rejected remotely." });
                     return true;
                 }
             return false;

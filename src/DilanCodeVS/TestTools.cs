@@ -33,7 +33,7 @@ namespace DilanCodeVS
                 "filter:string", "onlyFailed:boolean"),
             new IdeTool("runTests",
                 "Run unit tests. filter: a test name fragment, or several separated by | (\"OrderTests|Checkout_applies_discount\"). For each failure: " +
-                "message, stack trace, failsAt (the line of the solution's code where it fails), sourceFrames, and changedInBranch (which of those " +
+                "message, checks (each failed check in one line: the value computed and the one expected), stack trace, failsAt (the line of the solution's code where it fails), sourceFrames, and changedInBranch (which of those " +
                 "places the branch or the local changes not committed yet changed: the likely culprits, with the commits, or [not committed yet: staged / not staged]) and otherChangesInBranch (the other code the branch changed, " +
                 "where the code under test is when an assertion fails). repeat runs them up to N times and stops at the first failure (flaky tests).",
                 false, (a, ct) => RunTestsAsync((string)a["projectName"], (string)a["filter"], (int?)a["repeat"] ?? 1, ct),
@@ -518,6 +518,29 @@ namespace DilanCodeVS
         }
 
         /// <summary>
+        /// The program that runs these tests alone, as Test Explorer would: the Google Test executable with --gtest_filter, or
+        /// vstest.console with the assembly and a filter of their names. Null when the executable or assembly is not found.
+        /// </summary>
+        private async System.Threading.Tasks.Task<(string File, string Arguments, string Source)?> TestCommandAsync(IReadOnlyList<string> names, TestTarget target, CancellationToken ct)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            var ide = Path.GetDirectoryName(_dte.FullName);
+            // The executable or assembly of the test, as Test Explorer knows it; for C++ without it, the test project's executable.
+            string source = null;
+            var explorer = TestExplorerBridge.TryCreate();
+            await System.Threading.Tasks.TaskScheduler.Default;
+            if (explorer != null)
+                source = (await explorer.TestsAsync()).FirstOrDefault(t => string.Equals(t.FullyQualifiedName, names[0], StringComparison.Ordinal))?.Source;
+            if (string.IsNullOrEmpty(source) && target.Native) source = await NativeTestExecutableAsync(target, names[0], ct);
+            await System.Threading.Tasks.TaskScheduler.Default;
+            if (string.IsNullOrEmpty(source) || !File.Exists(source)) return null;
+            if (source.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                return (source, "--gtest_color=no --gtest_filter=" + string.Join(":", names.Select(TestPath.GoogleTestName)), source);
+            return (Path.Combine(ide, @"CommonExtensions\Microsoft\TestWindow\vstest.console.exe"),
+                ClaudeSession.Quote(source) + " " + ClaudeSession.Quote("/TestCaseFilter:" + string.Join("|", names.Select(n => "FullyQualifiedName=" + n))), source);
+        }
+
+        /// <summary>
         /// Where one failing test went in the code: it runs again alone under Visual Studio's code coverage
         /// (Microsoft.CodeCoverage.Console: C++ and .NET, no breakpoints) and the failure gets the functions and lines of the
         /// solution it ran, the lines of those functions it did not, and the changed lines it ran.
@@ -534,22 +557,10 @@ namespace DilanCodeVS
                 failure["ranThrough"] = "Not available: this Visual Studio has no Microsoft.CodeCoverage.Console (code coverage). Use tracepoints with debugTest to see the path.";
                 return;
             }
-            // The executable or assembly of the test, as Test Explorer knows it; for C++ without it, the test project's executable.
-            string source = null;
-            var explorer = TestExplorerBridge.TryCreate();
-            await System.Threading.Tasks.TaskScheduler.Default;
-            if (explorer != null)
-                source = (await explorer.TestsAsync()).FirstOrDefault(t => string.Equals(t.FullyQualifiedName, name, StringComparison.Ordinal))?.Source;
-            if (string.IsNullOrEmpty(source) && target.Native) source = await NativeTestExecutableAsync(target, name, ct);
-            await System.Threading.Tasks.TaskScheduler.Default;
-            if (string.IsNullOrEmpty(source) || !File.Exists(source)) return;
-
-            string command;
-            if (source.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                command = ClaudeSession.Quote(source) + " --gtest_color=no --gtest_filter=" + TestPath.GoogleTestName(name);
-            else
-                command = ClaudeSession.Quote(Path.Combine(ide, @"CommonExtensions\Microsoft\TestWindow\vstest.console.exe")) + " " + ClaudeSession.Quote(source)
-                          + " " + ClaudeSession.Quote("/TestCaseFilter:FullyQualifiedName=" + name);
+            var launch = await TestCommandAsync(new[] { name }, target, ct);
+            if (launch == null) return;
+            var command = ClaudeSession.Quote(launch.Value.File) + " " + launch.Value.Arguments;
+            var source = launch.Value.Source;
             var output = Path.Combine(Path.GetTempPath(), "claude-vs-coverage", Guid.NewGuid().ToString("N") + ".cobertura.xml");
             Directory.CreateDirectory(Path.GetDirectoryName(output));
             try

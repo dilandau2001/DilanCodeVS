@@ -31,6 +31,15 @@
       <HintPath>$(MSBuildExtensionsPath)\..\Common7\IDE\CommonExtensions\Microsoft\Terminal\Terminal.Wpf\Microsoft.Terminal.Wpf.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <!-- TraceEvent, included in Visual Studio (PrivateAssemblies, with msdia140 in amd64): reads the CPU profiles of Profile with Dilan. Not packaged. -->
+    <Reference Include="Microsoft.Diagnostics.Tracing.TraceEvent">
+      <HintPath>$(MSBuildExtensionsPath)\..\Common7\IDE\PrivateAssemblies\Microsoft.Diagnostics.Tracing.TraceEvent.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Microsoft.Diagnostics.FastSerialization">
+      <HintPath>$(MSBuildExtensionsPath)\..\Common7\IDE\PrivateAssemblies\Microsoft.Diagnostics.FastSerialization.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="System.Xml.Linq" />
     <Reference Include="System.ComponentModel.Composition" />
     <Reference Include="System.Speech" />

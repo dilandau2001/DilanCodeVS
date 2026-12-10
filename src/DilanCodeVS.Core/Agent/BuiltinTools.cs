@@ -30,7 +30,7 @@ namespace DilanCodeVS.Core.Agent
         public static IReadOnlyList<AgentTool> All() => new[]
         {
             new AgentTool("Read",
-                "Read a text file. Returns its lines numbered from 1 (cat -n format). offset is the first line (1-based) and limit the number of lines; by default up to 2000 lines. Read a file before editing it.",
+                "Read a text file. Returns its lines numbered from 1 (cat -n format). A file that fits is returned whole (offset and limit then only say where to look), a bigger one as many lines around offset as fit: read a file once, not in small parts. Read a file before editing it.",
                 ToolKind.Read, AgentTool.SchemaOf("file_path:string:Absolute or solution-relative path!", "offset:integer", "limit:integer"), ReadAsync),
             new AgentTool("LS",
                 "List a folder: its subfolders (ending in \\) and files with their size. Skips bin, obj, .git, .vs and similar build folders. path: absolute or solution-relative (default: the solution folder). Use it instead of PowerShell dir/Get-ChildItem.",
@@ -143,6 +143,26 @@ namespace DilanCodeVS.Core.Agent
             return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(context.WorkingDirectory, path));
         }
 
+        /// <summary>
+        /// The file an Edit, MultiEdit or Write of this path changes, found as Edit finds it (relative to the working
+        /// folder, the solution's file rather than a copy in the build folder, or the only file of that name); null if none.
+        /// For the permission card: its diff and its link to the code. <paramref name="creates"/>: a Write, which takes the path as it is.
+        /// </summary>
+        public static string FileToEdit(ToolContext context, string requested, bool creates = false)
+        {
+            try
+            {
+                var path = Resolve(context, requested);
+                // Write writes where it is told (a new file there, not another file of that name).
+                if (creates) return path;
+                if (File.Exists(path)) return SolutionFileFor(context, requested, path) ?? path;
+                var candidates = context.SolutionOrNull()?.ByName(requested) ?? new List<string>();
+                if (candidates.Count == 0) candidates = FindByName(context, requested);
+                return Unique(candidates, requested) ?? path;
+            }
+            catch (Exception) { return null; }
+        }
+
         private static void CheckSecret(ToolContext context, string path)
         {
             if (context.ProtectSecrets && Safety.IsSecret(path))
@@ -186,6 +206,17 @@ namespace DilanCodeVS.Core.Agent
             var offset = Math.Max(1, (int?)input["offset"] ?? 1);
             var limit = Math.Max(1, Math.Min((int?)input["limit"] ?? 2000, 5000));
             if (lines.Length == 0) return Task.FromResult(new ToolResult(note + "(empty file)"));
+            var changed = File.GetLastWriteTimeUtc(path);
+            if (context.WholeFiles.TryGetValue(path, out var seen) && seen == changed)
+                note += "(You have the whole file from an earlier Read and it has not changed: these are the lines you asked for.)\n";
+            else
+            {
+                var window = ReadWindow.Choose(lines, offset, limit, context.ReadBudget?.Invoke() ?? 0);
+                if (window.Note != null) note += window.Note + "\n";
+                offset = window.Offset;
+                limit = window.Limit;
+                if (offset == 1 && limit >= lines.Length) context.WholeFiles[path] = changed;
+            }
             var text = new StringBuilder(note ?? "");
             for (var i = offset - 1; i < lines.Length && i < offset - 1 + limit; i++)
             {

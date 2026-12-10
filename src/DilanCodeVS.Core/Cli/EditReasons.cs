@@ -56,6 +56,12 @@ namespace DilanCodeVS.Core.Cli
             }
         }
 
+        /// <summary>What the agent said since the last tool result, cleaned: the explanation of the edit it asks to make now.</summary>
+        public string LastSaid
+        {
+            get { lock (_gate) return Clean(_lastText); }
+        }
+
         public void Add(string path, string newText, string reason)
         {
             lock (_gate) AddCore(path, newText, reason);

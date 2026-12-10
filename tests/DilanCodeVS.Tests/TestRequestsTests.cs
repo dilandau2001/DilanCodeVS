@@ -22,6 +22,8 @@ namespace DilanCodeVS.Tests
         [InlineData(TestAction.Explain, true, false, false)]   // only passing tests selected
         [InlineData(TestAction.Fix, true, true, true)]
         [InlineData(TestAction.Debug, false, false, false)]    // Debug and Profile need a selection
+        [InlineData(TestAction.Debug, true, false, true)]      // Debug: tests that pass
+        [InlineData(TestAction.Debug, true, true, false)]      // a failure is for Explain
         [InlineData(TestAction.Profile, true, false, true)]
         public void Each_action_applies_to_its_selection(TestAction action, bool anySelected, bool anyFailed, bool applies) =>
             Assert.Equal(applies, TestRequests.Applies(action, anySelected, anyFailed));

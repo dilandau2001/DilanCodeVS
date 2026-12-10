@@ -59,6 +59,36 @@ namespace DilanCodeVS.Tests
             await BuiltinTools.All().First(t => t.Name == tool).RunAsync(input, context, CancellationToken.None);
 
         [Fact]
+        public void The_card_of_an_edit_shows_the_file_the_tool_will_change()
+        {
+            var context = Context(Solution());
+            // Relative to the build folder, where it is not: the solution's file of that name, as Edit finds it.
+            Assert.Equal(Path.Combine(_root, @"src\calc\Calc.cpp"), BuiltinTools.FileToEdit(context, @"src\calc\Calc.cpp"));
+            // A Write creates the file where it is told, not in another file of that name.
+            Assert.Equal(Path.Combine(Build, @"src\calc\Calc.cpp"), BuiltinTools.FileToEdit(context, @"src\calc\Calc.cpp", creates: true));
+            Assert.Equal(Path.Combine(Build, "New.cpp"), BuiltinTools.FileToEdit(context, "New.cpp", creates: true));
+            Assert.Null(BuiltinTools.FileToEdit(context, "  "));
+        }
+
+        [Fact]
+        public async Task A_file_read_whole_is_given_whole_once_then_only_the_lines_asked_for()
+        {
+            var context = Context(Solution());
+            context.ReadBudget = () => 100000;
+            var path = Path.Combine(_root, @"src\calc\Calc.cpp");
+            var first = await Run("Read", new JObject { ["file_path"] = path, ["offset"] = 5, ["limit"] = 1 }, context);
+            Assert.Contains("The whole file", first.Text);
+            Assert.Contains("int Calculator::Add", first.Text);
+            var again = await Run("Read", new JObject { ["file_path"] = path, ["offset"] = 5, ["limit"] = 1 }, context);
+            Assert.Contains("You have the whole file", again.Text);
+            Assert.DoesNotContain("int Calculator::Add", again.Text);
+            // After a summary the model has it no more: whole again.
+            context.WholeFiles.Clear();
+            var afterSummary = await Run("Read", new JObject { ["file_path"] = path, ["offset"] = 5, ["limit"] = 1 }, context);
+            Assert.Contains("int Calculator::Add", afterSummary.Text);
+        }
+
+        [Fact]
         public void The_index_has_the_files_of_the_projects_and_the_folders_outside_the_solution()
         {
             var index = Solution();

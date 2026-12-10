@@ -318,6 +318,9 @@ namespace DilanCodeVS.Core.Agent
             var roots = new[] { root, diff?.Root }.Concat(sourceRoots ?? Enumerable.Empty<string>()).ToArray();
             foreach (var failure in failures.OfType<JObject>())
             {
+                // What failed, one line per check, before the frames (a failure in code outside the solution has none).
+                var checks = AssertionText.Read((string)failure["message"]);
+                if (checks.Count > 0) failure["checks"] = new JArray(checks.Take(10));
                 var frames = SourceFrames((string)failure["stackTrace"] + "\n" + (string)failure["message"], roots)
                     .Where(f => f.InSolution).GroupBy(f => f.File + ":" + f.Line).Select(g => g.First()).Take(8).ToList();
                 if (frames.Count == 0) continue;

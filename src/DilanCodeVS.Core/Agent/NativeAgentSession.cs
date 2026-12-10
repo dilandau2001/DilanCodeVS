@@ -126,6 +126,7 @@ namespace DilanCodeVS.Core.Agent
             _context = new ToolContext
             {
                 WorkingDirectory = options.WorkingDirectory,
+                ReadBudget = () => ContextWindow,
                 ProtectSecrets = options.ProtectSecrets,
                 Solution = options.Solution,
                 BeforeWrite = BeforeWriteAsync,
@@ -348,6 +349,7 @@ namespace DilanCodeVS.Core.Agent
                 var doneChecks = 0;
                 var usedTools = false;
                 var overflowRetried = false;
+                _userWrote = false;
                 while (steps < MaxSteps)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -469,6 +471,8 @@ namespace DilanCodeVS.Core.Agent
                             continue;
                         }
                         // It wrote a to-do list in this turn and stops with items left (it summarizes what is still to do): back to work.
+                        // The user rejected an action with a question or a request: the reply is for them, not a stop to undo.
+                        if (_userWrote) break;
                         var pending = PendingTodos(todosAtStart);
                         if (pending.Count > 0 && todoNudges < MaxTodoNudges)
                         {
@@ -973,6 +977,7 @@ namespace DilanCodeVS.Core.Agent
                 foreach (var follower in ToolDomains.FollowersOf(name)) _loadedDomains.Add(follower);
             }
             if (_mode == "plan" && tool.Kind != ToolKind.Read) return Reply("Plan mode: you may only read. Present your plan with ExitPlanMode.", true);
+            if (BlockEdits != null && tool.Kind == ToolKind.Edit) return Reply(BlockEdits, true);
 
             var pre = await HookAsync("PreToolUse", name, new JObject { ["tool_name"] = name, ["tool_input"] = input.DeepClone() }, ct).ConfigureAwait(false);
             if (pre.Stop) throw new StopTurnException(pre.StopReason ?? "A hook stopped the agent.");
@@ -984,7 +989,11 @@ namespace DilanCodeVS.Core.Agent
             {
                 _ = HookAsync("Notification", null, new JObject { ["message"] = "Dilan needs your permission to use " + name }, CancellationToken.None);
                 var decision = await AskAsync(name, id, input, ct).ConfigureAwait(false);
-                if (!decision.Allow) return Reply(decision.DenyMessage ?? "The user rejected this action.", true);
+                if (!decision.Allow)
+                {
+                    if (decision.UserMessage != null) _userWrote = true;
+                    return Reply(decision.DenyMessage ?? "The user rejected this action.", true);
+                }
                 if (decision.UpdatedInput != null) input = decision.UpdatedInput;
                 if (decision.UpdatedPermissions != null) lock (_gate) _alwaysAllowed.Add(name);
             }
@@ -1017,6 +1026,12 @@ namespace DilanCodeVS.Core.Agent
             return other == null ? "" : "\n\nIf it keeps failing, get the same in another way: " + other;
         }
 
+        /// <summary>While set, edits are refused with this text (a turn that only investigates); whatever the permission mode.</summary>
+        public string BlockEdits { get; set; }
+
+        /// <summary>In this turn the user rejected an action and wrote something (a question, what to do instead).</summary>
+        private volatile bool _userWrote;
+
         private bool Allowed(AgentTool tool, JObject input)
         {
             if (tool.Kind == ToolKind.Read) return true;
@@ -1033,11 +1048,16 @@ namespace DilanCodeVS.Core.Agent
         private Task<PermissionDecision> AskAsync(string name, string id, JObject input, CancellationToken ct)
         {
             if (PermissionHandler == null) return Task.FromResult(new PermissionDecision { DenyMessage = "No one can approve this action." });
+            // A relative path (to the build folder, say) is shown with the file the tool will change.
+            var file = (string)input?["file_path"];
+            if (!string.IsNullOrEmpty(file) && (name == "Edit" || name == "MultiEdit" || name == "Write"))
+                file = BuiltinTools.FileToEdit(_context, file, creates: name == "Write");
             return PermissionHandler(new JObject
             {
                 ["subtype"] = "can_use_tool",
                 ["tool_name"] = name,
                 ["input"] = input,
+                ["file"] = file,
                 ["tool_use_id"] = id,
                 ["permission_suggestions"] = name == ExitPlanTool ? new JArray() : new JArray(new JObject
                 {
@@ -1510,6 +1530,8 @@ namespace DilanCodeVS.Core.Agent
                     _messages.Add(new JObject { ["role"] = "assistant", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = "Understood. I will continue from the summary." }) });
                 }
             }
+            // The files read whole are in the summary no more: a Read gives them whole again.
+            _context.WholeFiles.Clear();
             // What is left after the summary, for the meter (it would show nothing until the next answer).
             Emit(new JObject { ["type"] = "system", ["subtype"] = "compact_boundary", ["session_id"] = _sessionId, ["context_tokens"] = ContextUsed(), ["context_window"] = ContextWindow });
             return true;

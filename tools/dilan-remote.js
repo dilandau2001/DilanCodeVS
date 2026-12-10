@@ -61,11 +61,17 @@ ws.onopen = async () => {
         result = await waitTurn(!!flags.allow, +(flags.timeout || 600));
         break;
       case 'wait': result = await waitTurn(!!flags.allow, +(flags.timeout || 600)); break;
-      case 'answer': result = await remote('answer', { id: args[1], allow: args[2] !== 'deny' }); break;
+      // answer <id> [allow|deny] ["what the user writes with the rejection"]
+      case 'answer': result = await remote('answer', { id: args[1], allow: args[2] !== 'deny', reason: args[3] }); break;
       case 'stop': case 'keepAll': case 'undoAll': result = await remote(cmd); break;
       case 'suggest': result = await remote('suggest', { path: args[1], line: +args[2], column: args[3] ? +args[3] : undefined }); break;
       case 'editorCommand': result = await remote('editorCommand', { name: args[1], args: args[2] }); break;
       case 'use': result = await remote('use', { provider: args[1], model: args[2] }); break;
+      // testAction Explain|Debug|Profile|Fix "Suite.Test" [more tests]: as from Test Explorer; waits for the turn unless Profile.
+      case 'testAction':
+        await remote('testAction', { kind: args[1], tests: args.slice(2) });
+        result = args[1] === 'Profile' ? 'started' : await waitTurn(!!flags.allow, +(flags.timeout || 600));
+        break;
       case 'quickFix': result = await remote('quickFix', { path: args[1], line: +args[2], problem: args[3] }); break;
       case 'tool': {
         const m = await rpc('tools/call', { name: args[1], arguments: JSON.parse(args[2] || '{}') });

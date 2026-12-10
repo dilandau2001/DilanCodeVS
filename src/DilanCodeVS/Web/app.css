@@ -92,6 +92,7 @@ input[type=text], input[type=password], nav input { font: inherit; color: var(--
 .changes .stats { margin: 4px 0 0; }
 .risk { font-size: 11px; border: 1px solid; border-radius: 3px; padding: 0 5px; margin-right: 6px; }
 .risk.high { color: #e05252; } .risk.medium { color: #d7a657; }
+.card .why { margin: 4px 0; padding: 4px 6px; border-left: 3px solid var(--accent, #3794ff); opacity: .95; white-space: pre-wrap; }
 label.hunk { font-weight: 600; margin-top: 8px; }
 .card .row { margin-top: 4px; }
 #pending { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; margin-bottom: 6px; max-height: 120px; overflow: auto; }
@@ -118,3 +119,21 @@ label.hunk { font-weight: 600; margin-top: 8px; }
 #provider { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); border-color: var(--accent); }
 #sessionRows .group { display: block; padding: 6px 10px 2px; color: var(--muted); }
 #sessionRows > button { margin: 6px 10px; }
+
+/* Profile with Dilan: the call tree */
+.card.profile { max-width: none; }
+.profileBar { display: flex; gap: 4px; margin: 6px 0 4px; }
+.profileBody { font-family: var(--vscode-editor-font-family, Consolas, monospace); font-size: 12px; max-height: 420px; overflow: auto; border: 1px solid rgba(128,128,128,.3); border-radius: 3px; }
+.prow { display: flex; align-items: center; gap: 6px; padding: 1px 4px; cursor: default; white-space: nowrap; }
+.prow:hover { background: rgba(128,128,128,.15); }
+.prow.hot { background: rgba(215,166,87,.18); }
+.prow.phead { position: sticky; top: 0; background: var(--bg, #1e1e1e); font-weight: 600; border-bottom: 1px solid rgba(128,128,128,.3); z-index: 1; }
+.ptoggle { width: 12px; flex: none; text-align: center; cursor: pointer; }
+.prow .fn { flex: 1; min-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.prow .link { cursor: pointer; text-decoration: underline dotted; }
+.pnum { width: 72px; flex: none; text-align: right; }
+.pnum.self { opacity: .75; }
+.pmeter { height: 6px; background: #d7a657; border-radius: 2px; flex: none; }
+.card a.goto { color: var(--link, #4daafc); cursor: pointer; text-decoration: none; font-size: 0.92em; }
+.card a.goto:hover { text-decoration: underline; }
+.card > a.goto { display: inline-block; margin: 2px 0 4px; }

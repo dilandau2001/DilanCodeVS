@@ -5,8 +5,10 @@ using System.Linq;
 using System.Threading;
 using System.Xml.Linq;
 using DilanCodeVS.Core.Ide;
+using NativeNavigation = DilanCodeVS.Core.Agent.NativeNavigation;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Threading;
 using Newtonsoft.Json.Linq;
 using Project = Microsoft.CodeAnalysis.Project;
@@ -18,10 +20,11 @@ namespace DilanCodeVS
     {
         private IdeTool[] CodeTools() => new[]
         {
-            new IdeTool("findImplementations", "Find implementations of an interface or member, derived classes and overrides (C#/VB, Roslyn).", true,
+            new IdeTool("findImplementations", "Go To Implementation (Ctrl+F12): the bodies of a function or interface member (overrides too) and the " +
+                "classes derived from a class. C#/VB with Roslyn; C/C++ in the solution's sources. symbolName can be \"Type::name\".", true,
                 (a, ct) => ImplementationsAsync((string)a["symbolName"], (string)a["containingType"], ct),
                 "symbolName:string!", "containingType:string"),
-            new IdeTool("callHierarchy", "Find the callers of a method or property, up to a given depth (C#/VB, Roslyn).", true,
+            new IdeTool("callHierarchy", "Find the callers of a method or property, up to a given depth (C#/VB with Roslyn; C/C++ in the solution's sources).", true,
                 (a, ct) => CallersAsync((string)a["symbolName"], (string)a["containingType"], (int?)a["depth"] ?? 2, ct),
                 "symbolName:string!", "containingType:string", "depth:integer"),
             new IdeTool("typeHierarchy", "Get the base types, interfaces and derived types of a type (C#/VB, Roslyn).", true,
@@ -60,8 +63,27 @@ namespace DilanCodeVS
                     ["implementations"] = new JArray(found.Distinct(SymbolEqualityComparer.Default).Take(60).Select(Symbol)),
                 });
             }
-            return result;
+            if (result.Count > 0) return result;
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            var files = GetSolutionIndex()?.Files;
+            await System.Threading.Tasks.TaskScheduler.Default;
+            var native = NativeNavigation.Implementations(files, name, containingType, 60, ct);
+            return native.Count == 0 ? (JToken)result : new JObject
+            {
+                ["symbol"] = name,
+                ["note"] = "C/C++: found in the solution's sources, as Go To Implementation (Ctrl+F12) lists them.",
+                ["implementations"] = Hits(native),
+            };
         }
+
+        /// <summary>Hits of <see cref="NativeNavigation"/> as the tools return them.</summary>
+        internal static JArray Hits(IEnumerable<NativeNavigation.Hit> hits) => new JArray(hits.Select(h =>
+        {
+            var item = new JObject { ["file"] = h.File, ["line"] = h.Line, ["kind"] = h.Kind, ["text"] = h.Text };
+            if (h.In != null) item["in"] = h.In;
+            if (h.Container != null) item["class"] = h.Container;
+            return item;
+        }));
 
         private async System.Threading.Tasks.Task<JToken> CallersAsync(string name, string containingType, int depth, CancellationToken ct)
         {
@@ -88,7 +110,28 @@ namespace DilanCodeVS
             var result = new JArray();
             foreach (var symbol in await SelectAsync(name, containingType, ct))
                 result.Add(await NodeAsync(symbol, Math.Max(1, Math.Min(depth, 5))));
-            return result;
+            if (result.Count > 0) return result;
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+            var files = GetSolutionIndex()?.Files;
+            await System.Threading.Tasks.TaskScheduler.Default;
+            return NativeCallers(files, name, containingType, Math.Max(1, Math.Min(depth, 3)), new HashSet<string>(), ct);
+        }
+
+        /// <summary>The callers of a C/C++ function, from the calls in the solution's sources, up to a depth.</summary>
+        private static JObject NativeCallers(IReadOnlyList<string> files, string name, string containingType, int depth, HashSet<string> seen, CancellationToken ct)
+        {
+            var node = new JObject { ["symbol"] = containingType == null ? name : containingType + "::" + name };
+            if (depth <= 0 || !seen.Add((string)node["symbol"])) return node;
+            var callers = new JArray();
+            foreach (var (function, calls) in NativeNavigation.Callers(files, name, containingType, ct).Take(30))
+            {
+                var (callerName, callerType) = NativeNavigation.Split(function, null);
+                var child = NativeCallers(files, callerName, callerType, depth - 1, seen, ct);
+                child["calls"] = Hits(calls.Take(5));
+                callers.Add(child);
+            }
+            node["callers"] = callers;
+            return node;
         }
 
         private async System.Threading.Tasks.Task<JToken> TypeHierarchyAsync(string typeName, CancellationToken ct)

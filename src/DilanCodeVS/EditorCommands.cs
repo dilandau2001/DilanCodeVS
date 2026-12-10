@@ -83,6 +83,8 @@ namespace DilanCodeVS
                 var nodes = TestExplorerSelection.Read();
                 // Unknown selection (Test Explorer closed or changed): enabled, the action says what it found.
                 command.Enabled = nodes == null || TestRequests.Applies(action, nodes.Count > 0, nodes.Any(n => n.Failed));
+                // Debug is not offered for a failure (Explain is): hidden rather than greyed out.
+                if (action == TestAction.Debug) command.Visible = command.Enabled;
             };
             commands.AddCommand(command);
         }
@@ -127,6 +129,15 @@ namespace DilanCodeVS
                 Host.Status(action == TestAction.Explain || action == TestAction.Fix
                     ? "Dilan: no failed test in Test Explorer. Run the tests first, or select the ones to look at."
                     : "Dilan: select one or more tests in Test Explorer.");
+                return;
+            }
+            // Explain, Debug and Fix of named tests: Dilan runs them first and gives the agent the result. Profile asks no model.
+            if (subject.Count > 0)
+            {
+                var window = await ShowPanelAsync();
+                await JoinableTaskFactory.SwitchToMainThreadAsync();
+                if (action == TestAction.Profile) window.Chat.ProfileTests(subject);
+                else window.Chat.TestAction(action, subject);
                 return;
             }
             await AskAsync(prompt);

@@ -75,6 +75,14 @@ namespace DilanCodeVS.Core.Agent
             new System.Collections.Concurrent.ConcurrentDictionary<string, BackgroundTask>(StringComparer.Ordinal);
         /// <summary>A background task started, progressed or ended (task_started, task_progress, task_notification).</summary>
         public Action<BackgroundTask, string> TaskChanged { get; set; }
+        /// <summary>
+        /// How many characters a Read may return (the share of the model's context one tool result may take); 0: no
+        /// limit known. A file that fits is returned whole, as a developer has it open, instead of in small windows.
+        /// </summary>
+        public Func<int> ReadBudget { get; set; }
+        /// <summary>Files a Read returned whole, with their time of last change then: read again unchanged, only the lines asked for.</summary>
+        public System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> WholeFiles { get; } =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         /// <summary>Asks the model (system prompt, text) without tools, for WebFetch.</summary>
         public Func<string, string, CancellationToken, Task<string>> Summarize { get; set; }
     }
